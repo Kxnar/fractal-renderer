@@ -1,0 +1,16 @@
+{
+  "name": "fractal-renderer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-dependency browser fractal renderer with WebGPU, WebGL2, WebAssembly SIMD128 workers, and 448-bit deep zoom.",
+  "scripts": {
+    "test": "npm run test:unit && npm run test:browser",
+    "test:unit": "node --test test/unit.test.cjs",
+    "test:browser": "node --test test/browser.test.cjs",
+    "bench": "node bench/run.cjs",
+    "build:wasm": "./kernels/build.sh"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}
