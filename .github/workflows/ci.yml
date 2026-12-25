@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Unit tests (Node)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Node unit tests
+        run: npm run test:unit
+
+  wasm:
+    name: WASM rebuild check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install clang and lld
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+      - name: Rebuild WASM kernels from C source
+        run: |
+          cp kernels/kernels.wasm /tmp/committed-kernels.wasm
+          ./kernels/build.sh
+          if cmp -s kernels/kernels.wasm /tmp/committed-kernels.wasm; then
+            echo "Rebuilt kernels.wasm matches committed binary byte-for-byte."
+          else
+            echo "Rebuilt kernels.wasm differs from committed binary (expected across clang versions); verifying kernel output parity via unit tests."
+          fi
+      - name: Verify rebuilt WASM kernels against JS fallback and truth data
+        run: npm run test:unit
+
+  browser:
+    name: Browser tests (Chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Playwright
+        run: npm ci
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright browser tests
+        run: npm run test:browser
