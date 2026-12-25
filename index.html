@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
   <title>Fractal Renderer</title>
   <link rel="stylesheet" href="style.css">
   <script>
@@ -16,25 +17,58 @@
   <script defer src="viewer.js"></script>
 </head>
 <body>
-  <main id="app">
+  <main id="app" aria-label="Interactive fractal viewer">
     <canvas id="field" aria-label="Interactive fractal canvas. Drag to pan, scroll or pinch to zoom."></canvas>
-    <div class="bar-bottom">
-      <button id="btn-prev" aria-label="Previous fractal">‹</button>
-      <span id="fractal-title"></span>
-      <button id="btn-next" aria-label="Next fractal">›</button>
-      <button id="btn-out" aria-label="Zoom out">−</button>
-      <button id="btn-reset" aria-label="Reset view">Reset</button>
-      <button id="btn-in" aria-label="Zoom in">+</button>
-    </div>
+
+    <header class="hud-top">
+      <nav class="pill switcher" aria-label="Fractal selection">
+        <button id="btn-prev" type="button" aria-label="Previous fractal" title="Previous fractal (Left arrow)">‹</button>
+        <label class="select-wrap">
+          <span class="sr-only">Fractal</span>
+          <select id="fractal-select" aria-label="Choose fractal"></select>
+        </label>
+        <button id="btn-next" type="button" aria-label="Next fractal" title="Next fractal (Right arrow)">›</button>
+      </nav>
+
+      <div class="pill actions" role="toolbar" aria-label="View tools">
+        <button id="btn-locations" type="button" aria-expanded="false" aria-controls="locations-panel">Locations</button>
+        <button id="btn-link" type="button" title="Copy link to exact view">Link</button>
+        <button id="btn-png" type="button" title="Save current canvas as PNG">PNG</button>
+        <button id="btn-theme" type="button" aria-label="Switch color theme" title="Toggle dark or light theme">Theme</button>
+      </div>
+    </header>
+
+    <aside id="locations-panel" class="panel locations" aria-label="Deep locations" hidden>
+      <div class="panel-head">
+        <h2>Locations</h2>
+        <button id="btn-locations-close" type="button" aria-label="Close locations">×</button>
+      </div>
+      <ul id="locations-list"></ul>
+    </aside>
+
+    <footer class="hud-bottom">
+      <section class="pill telemetry" aria-label="View readout">
+        <div class="telemetry-row">
+          <span id="stat-zoom" class="mono" title="Magnification">1×</span>
+          <span class="sep" aria-hidden="true">·</span>
+          <span id="stat-backend" title="Active render backend">JS</span>
+          <span class="sep" aria-hidden="true">·</span>
+          <span id="stat-time" class="mono" title="Last render time">0 ms</span>
+        </div>
+        <div class="coords" id="stat-coords" title="Centre coordinates (Re, Im)">
+          <div id="stat-re" class="coord-line"></div>
+          <div id="stat-im" class="coord-line"></div>
+        </div>
+      </section>
+
+      <div class="pill zoom-bar" role="group" aria-label="Zoom controls">
+        <button id="btn-out" type="button" aria-label="Zoom out" title="Zoom out (-)">−</button>
+        <button id="btn-reset" type="button" aria-label="Reset view" title="Reset view (0)">Reset</button>
+        <button id="btn-in" type="button" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      </div>
+    </footer>
+
+    <div id="live-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
   </main>
-  <script>
-    window.addEventListener('DOMContentLoaded', () => {
-      if (!window.FractalViewer) return;
-      const title = document.getElementById('fractal-title');
-      window.FractalViewer.onChange(s => {
-        if (title) title.textContent = `${s.fractal.name} (${s.index + 1}/${s.count}) · ${s.backend}`;
-      });
-    });
-  </script>
 </body>
 </html>

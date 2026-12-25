@@ -1,5 +1,5 @@
 // Standalone viewer for the nine-fractal engine (engine.js, engine-gpu.js, kernels/kernels.wasm).
-// Pure coordinate/hash helpers at the top can also be required from Node tests.
+// Pure coordinate/hash helpers and preset definitions at the top can also be required from Node tests.
 
 const FRACTALS = [
   { id: 'dendrite', name: 'Julia Dendrite', cx: 0, cy: 0, span: 1.72 },
@@ -11,6 +11,65 @@ const FRACTALS = [
   { id: 'tricorn', name: 'Tricorn', cx: -0.12, cy: 0, span: 2.94 },
   { id: 'sierpinski', name: 'Sierpiński Triangle', cx: 0, cy: 0, span: 3.25 },
   { id: 'newton', name: 'Newton’s Basins', cx: 0, cy: 0, span: 2.05 },
+];
+
+const DEEP_LOCATIONS = [
+  {
+    name: 'Seahorse Valley spiral',
+    id: 'mandelbrot',
+    zoom: 1e6,
+    x: '-0.7442134270891177097253402003829949479965143544243385935171712520323742463877803347334864890973344435359265898584191263624303177237',
+    y: '0.1316051607737802589577463990618796995011003579780285624017947161279777387236011536758642560286434431146348022426934552356661721975',
+  },
+  {
+    name: 'Period-60 minibrot',
+    id: 'mandelbrot',
+    zoom: 1.4e7,
+    x: '-0.74421069271457817855009869127127382754846444611498700822759930347532068107835053596319817678455638214741676231760857747571257631851270512465',
+    y: '0.13160278035625949984443395967130086940108698646575074806861171863056152746596452341004948159207430520471525136827800806160842075464967500298',
+  },
+  {
+    name: 'Seahorse deep cascade',
+    id: 'mandelbrot',
+    zoom: 1e30,
+    x: '-0.7442134270891177097253402003829949479965143544243385935171712520323742463877803347334864890973344435359265898584191263624303177237',
+    y: '0.1316051607737802589577463990618796995011003579780285624017947161279777387236011536758642560286434431146348022426934552356661721975',
+  },
+  {
+    name: 'Seahorse extreme depth',
+    id: 'mandelbrot',
+    zoom: 1e96,
+    x: '-0.7442134270891177097253402003829949479965143544243385935171712520323742463877803347334864890973344435359265898584191263624303177237',
+    y: '0.1316051607737802589577463990618796995011003579780285624017947161279777387236011536758642560286434431146348022426934552356661721975',
+  },
+  {
+    name: 'Dendrite repelling point',
+    id: 'dendrite',
+    zoom: 1e18,
+    x: '1.52750311864353463227460793135191616947531241751173249390572825665856863652569578602042187973133511848014440025709109518655344817770513',
+    y: '-0.0759121783522878653764568658687429427997344025257309526545062431394591595504218065971744205889118132067567697325745860947211586608288011',
+  },
+  {
+    name: 'Julia spiral core',
+    id: 'julia',
+    zoom: 1e24,
+    x: '1.3759538517090117375925656142153620200700711348354947167650304384836960124007701830085982261779125845274224193454199403645130433941882',
+    y: '-0.342483795709889467458033646551512181406005968296569084368768249850319086797051902808762597582076846184379085526436141517324179365858514',
+  },
+  {
+    name: 'Burning Ship bow',
+    id: 'burning-ship',
+    zoom: 1e8,
+    x: '-1.7447280538210144744732711274859638003061547174581826289502365126798632218557105845143673338748145486059543834095326931720518883504171609',
+    y: '-0.0445374471213172150480937226047519921114687230157427430643575853364175847189536538300364470996707192173811799967865902117520361252175543',
+  },
+  {
+    name: 'Newton basin triple point',
+    id: 'newton',
+    zoom: 1e12,
+    x: '0',
+    y: '0',
+  },
 ];
 
 const FRACTAL_BY_ID = Object.fromEntries(FRACTALS.map(f => [f.id, f]));
@@ -99,6 +158,13 @@ function formatZoom(zoom) {
   return mant.toFixed(2) + '×10^' + exp;
 }
 
+function formatMs(ms) {
+  if (!(ms > 0) || !Number.isFinite(ms)) return '0 ms';
+  if (ms < 10) return ms.toFixed(1) + ' ms';
+  if (ms < 1000) return Math.round(ms) + ' ms';
+  return (ms / 1000).toFixed(2) + ' s';
+}
+
 // Encode a view into a URL fragment (#f=id&z=...&x=...&y=...).
 // Shallow views store exact IEEE-754 double decimals; deep views store exact 448-bit decimals.
 function encodeViewHash(view) {
@@ -141,10 +207,24 @@ function decodeViewHash(hash) {
   return { id: spec.id, cx, cy, span, zoom };
 }
 
+function locationToView(loc) {
+  const spec = FRACTAL_BY_ID[loc.id];
+  if (!spec) return null;
+  const zoom = clampZoom(loc.zoom);
+  const span = spec.span / zoom;
+  if (zoom > deepThreshold(spec.id)) {
+    const fx = decimalToFixed(loc.x);
+    const fy = decimalToFixed(loc.y);
+    return { id: spec.id, fx, fy, cx: Number(fx) / S448, cy: Number(fy) / S448, span, zoom };
+  }
+  return { id: spec.id, cx: Number(loc.x), cy: Number(loc.y), span, zoom };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     FRACTALS,
     FRACTAL_BY_ID,
+    DEEP_LOCATIONS,
     MIN_ZOOM,
     MAX_ZOOM,
     FIXED_BITS,
@@ -159,8 +239,10 @@ if (typeof module !== 'undefined' && module.exports) {
     neededDecimals,
     formatCoord,
     formatZoom,
+    formatMs,
     encodeViewHash,
     decodeViewHash,
+    locationToView,
   };
 }
 
@@ -210,13 +292,25 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let lastBackend = 'JS';
     let gpuBackendName = null;
     let lastFrameMs = 0;
+    let lastSyncedHash = '';
     const listeners = new Set();
 
     function notify() {
       const state = getState();
+      updateUI(state);
       for (const fn of listeners) {
         try { fn(state); } catch {}
       }
+    }
+
+    function syncUrlHash() {
+      if (!view) return;
+      const hash = encodeViewHash(view);
+      if (!hash || hash === lastSyncedHash) return;
+      lastSyncedHash = hash;
+      try {
+        history.replaceState(null, '', hash);
+      } catch {}
     }
 
     // --- WASM & worker pool ---
@@ -970,6 +1064,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         lastBackend = classifyCPUBackend(job);
         lastFrameMs = elapsed;
         display(job, result);
+        if (!job.preview && job.request === request) syncUrlHash();
         notify();
       }
       if (queued) {
@@ -1056,6 +1151,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       cachedInField = true;
       lastBackend = detectGPUBackend(source);
       lastFrameMs = dt;
+      if (!preview) syncUrlHash();
       notify();
       return true;
     }
@@ -1139,6 +1235,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       );
       draw(true, true);
       notify();
+      announce(`${spec.name}`);
     }
 
     function setView(nextView) {
@@ -1279,6 +1376,186 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       requestMove();
     }
 
+    // --- UI elements & wiring ---
+    const btnPrev = $('#btn-prev');
+    const btnNext = $('#btn-next');
+    const selectEl = $('#fractal-select');
+    const btnIn = $('#btn-in');
+    const btnOut = $('#btn-out');
+    const btnReset = $('#btn-reset');
+    const btnLocations = $('#btn-locations');
+    const btnLocationsClose = $('#btn-locations-close');
+    const locationsPanel = $('#locations-panel');
+    const locationsList = $('#locations-list');
+    const btnLink = $('#btn-link');
+    const btnPng = $('#btn-png');
+    const btnTheme = $('#btn-theme');
+    const statZoom = $('#stat-zoom');
+    const statBackend = $('#stat-backend');
+    const statTime = $('#stat-time');
+    const statCoords = $('#stat-coords');
+    const statRe = $('#stat-re');
+    const statIm = $('#stat-im');
+    const liveStatus = $('#live-status');
+
+    function announce(text) {
+      if (!liveStatus) return;
+      liveStatus.textContent = '';
+      requestAnimationFrame(() => {
+        if (liveStatus) liveStatus.textContent = text;
+      });
+    }
+
+    function setLocationsOpen(open, restoreFocus = false) {
+      if (!locationsPanel || !btnLocations) return;
+      locationsPanel.hidden = !open;
+      btnLocations.setAttribute('aria-expanded', String(open));
+      if (open) {
+        const first = locationsPanel.querySelector('button.loc-btn');
+        if (first) first.focus({ preventScroll: true });
+      } else if (restoreFocus) {
+        btnLocations.focus({ preventScroll: true });
+      }
+    }
+
+    if (selectEl) {
+      for (let i = 0; i < FRACTALS.length; i++) {
+        const opt = document.createElement('option');
+        opt.value = FRACTALS[i].id;
+        opt.textContent = `${String(i + 1).padStart(2, '0')} · ${FRACTALS[i].name}`;
+        selectEl.appendChild(opt);
+      }
+      selectEl.addEventListener('change', () => select(selectEl.value));
+    }
+
+    if (locationsList) {
+      for (const loc of DEEP_LOCATIONS) {
+        const li = document.createElement('li');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'loc-btn';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'loc-name';
+        nameEl.textContent = loc.name;
+        const metaEl = document.createElement('span');
+        metaEl.className = 'loc-meta';
+        metaEl.textContent = `${FRACTAL_BY_ID[loc.id].name} · ${formatZoom(loc.zoom)}`;
+        btn.append(nameEl, metaEl);
+        btn.addEventListener('click', () => {
+          const v = locationToView(loc);
+          if (v) {
+            setView(v);
+            syncUrlHash();
+            announce(`Jumped to ${loc.name}`);
+          }
+          setLocationsOpen(false, true);
+        });
+        li.appendChild(btn);
+        locationsList.appendChild(li);
+      }
+    }
+
+    function currentEffectiveTheme() {
+      const explicit = document.documentElement.dataset.theme;
+      if (explicit === 'light' || explicit === 'dark') return explicit;
+      return matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
+
+    function updateThemeButton() {
+      if (!btnTheme) return;
+      const cur = currentEffectiveTheme();
+      const next = cur === 'dark' ? 'light' : 'dark';
+      btnTheme.textContent = cur === 'dark' ? 'Light' : 'Dark';
+      btnTheme.setAttribute('aria-label', `Switch to ${next} theme`);
+    }
+
+    if (btnTheme) {
+      updateThemeButton();
+      matchMedia('(prefers-color-scheme: light)').addEventListener('change', updateThemeButton);
+      btnTheme.addEventListener('click', () => {
+        const next = currentEffectiveTheme() === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = next;
+        updateThemeButton();
+        announce(`Switched to ${next} theme`);
+      });
+    }
+
+    if (btnLocations) {
+      btnLocations.addEventListener('click', () => setLocationsOpen(locationsPanel.hidden));
+    }
+    if (btnLocationsClose) {
+      btnLocationsClose.addEventListener('click', () => setLocationsOpen(false, true));
+    }
+
+    let linkResetTimer = null;
+    if (btnLink) {
+      btnLink.addEventListener('click', async () => {
+        syncUrlHash();
+        const url = location.href;
+        let copied = false;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try {
+            await navigator.clipboard.writeText(url);
+            copied = true;
+          } catch {}
+        }
+        clearTimeout(linkResetTimer);
+        btnLink.textContent = copied ? 'Copied' : 'Updated';
+        announce(copied ? 'Exact view link copied' : 'Exact view link updated in address bar');
+        linkResetTimer = setTimeout(() => {
+          btnLink.textContent = 'Link';
+        }, 1600);
+      });
+    }
+
+    if (btnPng) {
+      btnPng.addEventListener('click', async () => {
+        const blob = await exportPng();
+        if (!blob) return;
+        const a = document.createElement('a');
+        const zoomTag = view ? view.zoom.toExponential(1).replace('+', '') : '1';
+        a.download = `fractal-${view ? view.id : 'view'}-${zoomTag}.png`;
+        const url = URL.createObjectURL(blob);
+        a.href = url;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        announce('Saved PNG image');
+      });
+    }
+
+    function updateUI(state) {
+      if (!state.view) return;
+      if (selectEl && selectEl.value !== state.fractal.id) selectEl.value = state.fractal.id;
+      if (statZoom) statZoom.textContent = formatZoom(state.view.zoom);
+      if (statBackend) statBackend.textContent = state.backend;
+      if (statTime) statTime.textContent = formatMs(state.frameMs);
+      if (statCoords) {
+        const minDim = Math.max(1, Math.min(state.width, state.height));
+        const rx = formatCoord(state.view, 'x', minDim);
+        const ry = formatCoord(state.view, 'y', minDim);
+        if (statRe && statIm) {
+          statRe.textContent = `Re ${rx}`;
+          statIm.textContent = `Im ${ry}`;
+        } else {
+          statCoords.textContent = `${rx}, ${ry}`;
+        }
+        statCoords.title = `Re ${rx}\nIm ${ry}`;
+      }
+      if (btnIn && btnOut && btnReset) {
+        if ((state.atMaxZoom && document.activeElement === btnIn) || (state.atMinZoom && document.activeElement === btnOut)) {
+          btnReset.focus({ preventScroll: true });
+        }
+        if (btnIn.disabled !== state.atMaxZoom) btnIn.disabled = state.atMaxZoom;
+        if (btnOut.disabled !== state.atMinZoom) btnOut.disabled = state.atMinZoom;
+      }
+    }
+
+    if (btnIn) btnIn.addEventListener('click', () => zoomBy(1.65));
+    if (btnOut) btnOut.addEventListener('click', () => zoomBy(1 / 1.65));
+    if (btnReset) btnReset.addEventListener('click', () => select(idx));
+    if (btnPrev) btnPrev.addEventListener('click', () => select(idx - 1));
+    if (btnNext) btnNext.addEventListener('click', () => select(idx + 1));
+
     // --- Pointer, wheel, and keyboard input ---
     const pointers = new Map();
     let dragged = false;
@@ -1289,6 +1566,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     field.addEventListener('pointerdown', e => {
       if (e.button !== 0) return;
+      if (locationsPanel && !locationsPanel.hidden) setLocationsOpen(false);
       field.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       dragged = pointers.size > 1;
@@ -1315,6 +1593,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       { passive: false }
     );
     window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && locationsPanel && !locationsPanel.hidden) {
+        setLocationsOpen(false, true);
+        e.preventDefault();
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -1327,6 +1610,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       e.preventDefault();
     });
     window.addEventListener('resize', resize);
+    window.addEventListener('hashchange', () => {
+      if (location.hash === lastSyncedHash) return;
+      const decoded = decodeViewHash(location.hash);
+      if (decoded) {
+        lastSyncedHash = location.hash;
+        setView(decoded);
+      }
+    });
 
     function getState() {
       return {
@@ -1351,38 +1642,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
     }
 
-    function runFrameForBench(job, serial = false) {
-      return new Promise(resolve => {
-        if (!worker) startWorker();
-        const prevComplete = complete;
-        // Dedicated single-frame measurement path used by bench/bench-workers.cjs.
-        const t0 = performance.now();
-        if (serial && worker) {
-          const orig = worker.onmessage;
-          worker.onmessage = ({ data }) => {
-            worker.onmessage = orig;
-            resolve({ pixels: data.result, ms: performance.now() - t0 });
-          };
-          worker.postMessage(job);
-          return;
-        }
-        const origComplete = complete;
-        // Dispatch through the pool when eligible.
-        job.started = t0;
-        const wrapped = (j, pixels) => {
-          completeHook = null;
-          resolve({ pixels, ms: performance.now() - t0 });
-        };
-        completeHook = wrapped;
-        if (worker) {
-          inFlight = job;
-          if (!parallelRender(job)) worker.postMessage(job);
-        } else {
-          const pixels = renderJob(job);
-          wrapped(job, pixels);
-        }
-      });
-    }
     let completeHook = null;
     const origCompleteFn = complete;
     complete = function (job, result, ms) {
@@ -1396,28 +1655,49 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return origCompleteFn(job, result, ms);
     };
 
+    function runFrameForBench(job, serial = false) {
+      return new Promise(resolve => {
+        if (!worker) startWorker();
+        const t0 = performance.now();
+        if (serial && worker) {
+          const orig = worker.onmessage;
+          worker.onmessage = ({ data }) => {
+            worker.onmessage = orig;
+            resolve({ pixels: data.result, ms: performance.now() - t0 });
+          };
+          worker.postMessage(job);
+          return;
+        }
+        job.started = t0;
+        completeHook = (j, pixels) => {
+          resolve({ pixels, ms: performance.now() - t0 });
+        };
+        if (worker) {
+          inFlight = job;
+          if (!parallelRender(job)) worker.postMessage(job);
+        } else {
+          const pixels = renderJob(job);
+          completeHook = null;
+          resolve({ pixels, ms: performance.now() - t0 });
+        }
+      });
+    }
+
     // Boot
     startWasm();
     if (window.KX?.fieldGPU) KX.fieldGPU.start(onGPUReady);
     resize();
     const initialFromHash = decodeViewHash(location.hash);
-    if (initialFromHash) setView(initialFromHash);
-    else select(0);
-
-    // Wire minimal Stage-1 controls if present
-    const btnIn = $('#btn-in');
-    const btnOut = $('#btn-out');
-    const btnReset = $('#btn-reset');
-    const btnPrev = $('#btn-prev');
-    const btnNext = $('#btn-next');
-    if (btnIn) btnIn.addEventListener('click', () => zoomBy(1.65));
-    if (btnOut) btnOut.addEventListener('click', () => zoomBy(1 / 1.65));
-    if (btnReset) btnReset.addEventListener('click', () => select(idx));
-    if (btnPrev) btnPrev.addEventListener('click', () => select(idx - 1));
-    if (btnNext) btnNext.addEventListener('click', () => select(idx + 1));
+    if (initialFromHash) {
+      lastSyncedHash = location.hash;
+      setView(initialFromHash);
+    } else {
+      select(0);
+    }
 
     return {
       FRACTALS,
+      DEEP_LOCATIONS,
       select,
       setView,
       zoomBy,
