@@ -9,11 +9,187 @@ function fieldPalette(id){
   return pigments[id]||pigments.dendrite;
 }
 
+// Only used beyond the original 100,000× ceiling. A 448-bit fraction leaves
+// over 80 guard bits at 10^100×, including Seahorse Valley's narrow span.
+function deepEvaluator(kind,fx,fy,end,radius){
+  const bits=448n,scale=2**448;
+  const mandel=kind===0||kind>=3;
+  const cr=mandel?fx:BigInt((kind===1?-.8:-.4)*scale);
+  const ci=mandel?fy:BigInt((kind===1 ? .156 : .6)*scale);
+  function orbit(x,y){
+    const re=new Float64Array(end+1),im=new Float64Array(end+1);
+    for(let n=0;;n++){
+      const u=re[n]=Number(x)/scale,v=im[n]=Number(y)/scale;
+      if(n===end||u*u+v*v>=256)return {re,im,last:n};
+      const next=((x*x-y*y)>>bits)+cr;
+      const product=2n*x*y;
+      const folded=kind===4||(kind===3&&product<0n)?-product:product;
+      y=(folded>>bits)+ci;x=next;
+    }
+  }
+  // This disk maps into the radius-1/2 disk for all three quadratic maps.
+  if(mandel&&Math.hypot(Number(cr)/scale,Number(ci)/scale)+radius<=.25)return ()=>-1;
+  const ref=mandel?orbit(0n,0n):orbit(fx,fy);
+  // Julia pixels start at different z values but share c. Rebase against
+  // the orbit of zero, which is generally different from the camera orbit.
+  const zero=mandel?ref:orbit(0n,0n);
+  const smooth=(n,r)=>n+1-Math.log(.5*Math.log(r))*Math.LOG2E;
+
+  if(kind>=3){
+    // Tricorn conjugates the square. Burning Ship folds its imaginary
+    // component across zero. Subtract before folding to retain tiny deltas.
+    // A real 2x2 derivative also handles reflections. Stop before any
+    // pixel can cross a fold, where a single derivative no longer applies.
+    let start=1,xx=1,xy=0,yx=0,yy=1,error=0;
+    while(start<ref.last-1){
+      const u=ref.re[start],v=ref.im[start],z=Math.hypot(u,v);
+      const delta=Math.hypot(xx,xy,yx,yy)*radius+error;
+      if(delta>z*1e-16||z+delta>=16)break;
+      if(kind===3&&delta>=Math.min(Math.abs(u),Math.abs(v)))break;
+      const sign=kind===4||u*v<0?-1:1;
+      const a=2*(u*xx-v*yx)+1,b=2*(u*xy-v*yy);
+      const c=2*sign*(v*xx+u*yx),d=2*sign*(v*xy+u*yy)+1;
+      error=2*z*error+delta*delta;
+      if(error>1e-11*Math.hypot(a,b,c,d)*radius)break;
+      xx=a;xy=b;yx=c;yy=d;start++;
+    }
+    return function folded(dx,dy){
+      let x=xx*dx+xy*dy,y=yx*dx+yy*dy,m=start;
+      if(ref.last===1){
+        const u=ref.re[1]+x,v=ref.im[1]+y,r=u*u+v*v;
+        if(r>=256)return smooth(1,r);
+        x=u;y=v;m=0;
+      }
+      for(let n=start+1;n<=end;n++){
+        const u=ref.re[m],v=ref.im[m];
+        const next=(2*u+x)*x-(2*v+y)*y+dx;
+        const d=2*(u*y+v*x+x*y),p=2*u*v;
+        const diff=kind===4?-d:p>=0?(p+d>=0?d:-2*p-d):(p+d<=0?-d:2*p+d);
+        x=next;y=diff+dy;m++;
+        const a=ref.re[m]+x,b=ref.im[m]+y,r=a*a+b*b;
+        if(r>=256)return smooth(n,r);
+        if(r<x*x+y*y||m===ref.last){x=a;y=b;m=0}
+      }
+      return -1;
+    };
+  }
+
+  // Skip the common linear prefix. Bound the discarded quadratic terms
+  // over the entire viewport, and never skip a possible escape.
+  let start=mandel?1:0,a=1,b=0,error=0;
+  while(start<ref.last-1){
+    const u=ref.re[start],v=ref.im[start],z=Math.hypot(u,v);
+    const delta=Math.hypot(a,b)*radius+error;
+    if(z+delta>=16||delta>z*1e-16)break;
+    const next=2*(u*a-v*b)+(mandel?1:0),imag=2*(u*b+v*a);
+    const bound=2*z*error+delta*delta;
+    if(bound>1e-11*Math.hypot(next,imag)*radius)break;
+    a=next;b=imag;error=bound;start++;
+  }
+  return function evaluate(dx,dy){
+    let x=a*dx-b*dy,y=a*dy+b*dx,m=start,base=ref;
+    const dcx=mandel?dx:0,dcy=mandel?dy:0;
+    if(m===base.last){
+      const u=base.re[m]+x,v=base.im[m]+y,r=u*u+v*v;
+      if(r>=256)return smooth(m,r);
+      x=u;y=v;m=0;base=zero;
+    }
+    for(let n=start+1;n<=end;n++){
+      // Subtract the reference recurrence: dz' = (2Z + dz) dz + dc.
+      const p=2*base.re[m]+x,q=2*base.im[m]+y;
+      const next=p*x-q*y+dcx;
+      y=p*y+q*x+dcy;x=next;m++;
+      const u=base.re[m]+x,v=base.im[m]+y,r=u*u+v*v;
+      if(r>=256)return smooth(n,r);
+      if(r<x*x+y*y||m===base.last){
+        x=u;y=v;m=0;base=zero;
+      }
+    }
+    return -1;
+  };
+}
+
+// Initialize or disable the optional WebAssembly SIMD128 kernel backend.
+// Accepts a WebAssembly.Instance, WebAssembly.Module, BufferSource, or null.
+function astralWasm(source){
+  if(!source){renderField._w=null;return false;}
+  if(typeof WebAssembly!=='object')return false;
+  try{
+    let inst;
+    if(source instanceof WebAssembly.Instance){
+      inst=source;
+    }else{
+      const mod=source instanceof WebAssembly.Module?source:new WebAssembly.Module(source);
+      inst=new WebAssembly.Instance(mod);
+    }
+    const ex=inst.exports,memory=ex.memory;
+    // A cached pre-band module would silently ignore the origin and seed.
+    if(!ex.render_deep_escape_bands||!ex.render_escape_full_bands)return false;
+    const base=(ex.get_heap_base()+15)&~15;
+    const lutRPtr=base,lutGPtr=lutRPtr+4096,lutBPtr=lutGPtr+4096;
+    const nTblPtr=lutBPtr+4096;
+    const paramPtr=nTblPtr+2048;
+    const colorTblPtr=paramPtr+1024;
+    let tblId=null,tblMax=-1,tblScale=-1,tblBytes=0,lutId=null,nLutId=null;
+    function ensure(bytes){
+      const cur=memory.buffer.byteLength;
+      if(bytes>cur)memory.grow(Math.ceil((bytes-cur)/65536));
+    }
+    function syncLut(id,lutR,lutG,lutB){
+      if(lutId===id)return;
+      ensure(colorTblPtr);
+      new Float32Array(memory.buffer,lutRPtr,1024).set(lutR);
+      new Float32Array(memory.buffer,lutGPtr,1024).set(lutG);
+      new Float32Array(memory.buffer,lutBPtr,1024).set(lutB);
+      lutId=id;
+    }
+    function syncNewtonTbl(id,lutR,lutG,lutB){
+      syncLut(id,lutR,lutG,lutB);
+      if(nLutId===id)return;
+      ex.build_newton_table(lutRPtr,lutGPtr,lutBPtr,nTblPtr);
+      nLutId=id;
+    }
+    function syncColorTbl(id,max,cScale,lutR,lutG,lutB){
+      syncLut(id,lutR,lutG,lutB);
+      const needLen=(Math.max(1,max)+2)*cScale+2;
+      if(tblId===id&&tblScale===cScale){
+        if(max<=tblMax)return needLen-2;
+        if(ex.build_color_table_range){
+          const oldLen=(Math.max(1,tblMax)+2)*cScale+2;
+          tblBytes=(needLen*16+15)&~15;
+          ensure(colorTblPtr+tblBytes);
+          ex.build_color_table_range(lutRPtr,lutGPtr,lutBPtr,oldLen,needLen,cScale,colorTblPtr);
+          tblMax=max;
+          return needLen-2;
+        }
+      }
+      tblBytes=(needLen*16+15)&~15;
+      ensure(colorTblPtr+tblBytes);
+      ex.build_color_table(lutRPtr,lutGPtr,lutBPtr,max,cScale,colorTblPtr);
+      tblId=id;tblMax=max;tblScale=cScale;
+      return needLen-2;
+    }
+    const MASK32=0xffffffffn,TWO512=1n<<512n,MIN512=-(1n<<510n),MAX512=(1n<<510n)-1n;
+    function writeFP512(u32,off,val){
+      let v=val<0n?TWO512+val:val;
+      for(let i=0;i<16;i++){u32[off+i]=Number(v&MASK32);v>>=32n;}
+    }
+    renderField._w={
+      ex,memory,lutRPtr,lutGPtr,lutBPtr,nTblPtr,paramPtr,colorTblPtr,
+      ensure,syncLut,syncNewtonTbl,syncColorTbl,writeFP512,MIN512,MAX512,
+      workBase:()=>(colorTblPtr+tblBytes+15)&~15
+    };
+    return true;
+  }catch{
+    renderField._w=null;
+    return false;
+  }
+}
+
 // Render a single field. This function also runs in a self-contained worker so
 // that opening the site directly from disk needs neither CORS nor a server.
-function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
-  const pixels=new Uint8ClampedArray(w*h*4);
-  if(w<=0||h<=0)return pixels;
+function renderField({id,w,h,span,cx,cy,zoom,preview=false,fx,fy,bands,rbuf,rcap}) {
+  if(w<=0||h<=0)return new Uint8ClampedArray(0);
   const unit=span/(w<h?w:h);
   const invUnit=1/unit;
   const mem=renderField._c||(renderField._c={});
@@ -31,6 +207,126 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
     }
     mem.lutId=id;mem.lutR=lutR;mem.lutG=lutG;mem.lutB=lutB;
   }
+
+  const wasm=arguments[0]?.evaluate?null:renderField._w;
+  if(wasm){
+    const {ex,memory,lutRPtr,lutGPtr,lutBPtr,nTblPtr,paramPtr,colorTblPtr,ensure,syncLut,syncNewtonTbl,syncColorTbl,writeFP512,MIN512,MAX512}=wasm;
+    // Each strip descriptor contains its first row, height and grain seed.
+    let totalRows=h;
+    if(bands){
+      totalRows=0;
+      for(let i=1;i<bands.length;i+=3)totalRows+=bands[i];
+    }
+    const byteLen=w*totalRows*4;
+    function renderBands(kernel,bandsKernel,outPtr,descPtr,...args){
+      if(!bands){
+        kernel(outPtr,w,h,...args,h/2,14739^0x9e3779b9);
+        return new Uint8ClampedArray(memory.buffer.slice(outPtr,outPtr+byteLen));
+      }
+      ensure(descPtr+bands.length*4);
+      new Uint32Array(memory.buffer,descPtr,bands.length).set(bands);
+      bandsKernel(outPtr,w,h,...args,descPtr,bands.length/3);
+      // Reuse a transferred buffer without detaching the worker's WASM memory.
+      const buffer=rbuf&&rbuf.byteLength>=byteLen?rbuf:new ArrayBuffer(rcap);
+      const pixels=new Uint8ClampedArray(buffer,0,byteLen);
+      pixels.set(new Uint8Array(memory.buffer,outPtr,byteLen));
+      return pixels;
+    }
+    if(id==='newton'){
+      syncNewtonTbl(id,lutR,lutG,lutB);
+      const outPtr=wasm.workBase();
+      if(fx!==undefined){
+        const Q=1n<<448n,S=2**448,orbit=[];
+        const limit=80+Math.ceil(Math.log2(zoom)*5);
+        let x=fx,y=fy;
+        for(let n=0;n<limit;n++){
+          const u=Number(x)/S,v=Number(y)/S,r=u*u+v*v;
+          orbit.push([u,v]);
+          if(r<1e-24||r>1e24)break;
+          const den=(x*x+y*y)**2n;
+          const nx=(2n*x+(x*x-y*y)*Q**3n/den)/3n;
+          const ny=(2n*y-2n*x*y*Q**3n/den)/3n;
+          if(Math.hypot(Number(nx-x)/S,Number(ny-y)/S)<.0000316228)break;
+          x=nx;y=ny;
+        }
+        const orbPtr=(outPtr+byteLen+15)&~15;
+        ensure(orbPtr+orbit.length*48);
+        const f64=new Float64Array(memory.buffer,orbPtr,orbit.length*6);
+        for(let i=0;i<orbit.length;i++){
+          const a=orbit[i][0],b=orbit[i][1],r=a*a+b*b,ir=r>0?1/r:0,o=i*6;
+          f64[o]=a;f64[o+1]=b;f64[o+2]=r;f64[o+3]=ir;f64[o+4]=a*ir;f64[o+5]=b*ir;
+        }
+        const wave=preview?0:3*Math.sin(cx*7+Math.sin(cy*8+cx));
+        ex.render_deep_newton(outPtr,w,h,unit,orbPtr,orbit.length,limit,nTblPtr,wave);
+      }else if(preview&&w>=8&&h>=8){
+        const bufPtr=(outPtr+byteLen+15)&~15;
+        ensure(bufPtr+w*h*2);
+        ex.render_newton_preview(outPtr,bufPtr,w,h,cx,cy,unit,nTblPtr);
+      }else{
+        ensure(outPtr+byteLen);
+        ex.render_newton_full(outPtr,w,h,cx,cy,unit,nTblPtr);
+      }
+      return new Uint8ClampedArray(memory.buffer.slice(outPtr,outPtr+byteLen));
+    }
+    if(id!=='tree'&&id!=='sierpinski'&&id!=='fern'){
+      const kind=id==='mandelbrot'?0:id==='dendrite'?1:id==='julia'?2:id==='burning-ship'?3:4;
+      const max=100+Math.round(Math.log2(zoom)*18);
+      const cScale=preview?16:32;
+      const maxIdx=syncColorTbl(id,max,cScale,lutR,lutG,lutB);
+      const outPtr=wasm.workBase();
+      if(fx!==undefined){
+        const scale=2**448,mandel=kind===0||kind>=3;
+        const radius=Math.hypot(w,h)*unit/2;
+        const wave=preview?0:3*Math.sin(cx*7+Math.sin(cy*8+cx));
+        if(!bands&&mandel&&Math.hypot(Number(fx)/scale,Number(fy)/scale)+radius<=.25){
+          ensure(outPtr+byteLen);
+          ex.fill_deep_interior(outPtr,w,h,wave);
+          return new Uint8ClampedArray(memory.buffer.slice(outPtr,outPtr+byteLen));
+        }
+        if(fx>=MIN512&&fx<=MAX512&&fy>=MIN512&&fy<=MAX512){
+          const end=max-1;
+          const orbBytes=((end+2)*16+15)&~15;
+          const orb1Ptr=outPtr;
+          const orb2Ptr=orb1Ptr+orbBytes;
+          const orbEnd=mandel?orb2Ptr:orb2Ptr+orbBytes;
+          const pxOutPtr=orbEnd;
+          const descPtr=(pxOutPtr+byteLen+15)&~15;
+          ensure(descPtr+64);
+          const u32=new Uint32Array(memory.buffer,paramPtr,80);
+          const cr=mandel?fx:BigInt((kind===1?-.8:-.4)*scale);
+          const ci=mandel?fy:BigInt((kind===1?.156:.6)*scale);
+          if(mandel){
+            u32.fill(0,0,32);
+          }else{
+            writeFP512(u32,0,fx);
+            writeFP512(u32,16,fy);
+          }
+          writeFP512(u32,32,cr);
+          writeFP512(u32,48,ci);
+          const refLast=ex.compute_deep_orbit(kind,paramPtr,paramPtr+64,paramPtr+128,paramPtr+192,end,orb1Ptr);
+          let zeroPtr=orb1Ptr,zLast=refLast;
+          if(!mandel){
+            u32.fill(0,64,80);
+            zLast=ex.compute_deep_orbit(kind,paramPtr+256,paramPtr+256,paramPtr+128,paramPtr+192,end,orb2Ptr);
+            zeroPtr=orb2Ptr;
+          }
+          return renderBands(ex.render_deep_escape,ex.render_deep_escape_bands,pxOutPtr,descPtr,unit,radius,kind,end,orb1Ptr,refLast,zeroPtr,zLast,cScale,colorTblPtr,maxIdx,wave);
+        }
+      }else if(preview&&w>=8&&h>=8){
+        const cntPtr=(outPtr+byteLen+15)&~15;
+        ensure(cntPtr+byteLen);
+        ex.render_escape_preview(outPtr,cntPtr,w,h,cx,cy,unit,max,kind,cScale,colorTblPtr,maxIdx);
+        return new Uint8ClampedArray(memory.buffer.slice(outPtr,outPtr+byteLen));
+      }else{
+        const descPtr=(outPtr+byteLen+15)&~15;
+        ensure(descPtr+64);
+        return renderBands(ex.render_escape_full,ex.render_escape_full_bands,outPtr,descPtr,cx,cy,unit,max,kind,cScale,colorTblPtr,maxIdx);
+      }
+    }
+  }
+
+  if(bands)throw new Error("WASM bands unavailable");
+  const pixels=wasm&&(id==='fern'||id==='sierpinski')?null:new Uint8ClampedArray(w*h*4);
 
   // Separate pure helpers keep each hot loop small and monomorphic for JITs.
   function fillBg(pxs,w,h,cx,cy,unit,preview){
@@ -82,6 +378,110 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
       pxs[k]+=lutR[ci]*glow;
       pxs[k+1]+=lutG[ci]*glow;
       pxs[k+2]+=lutB[ci]*glow;
+    }
+  }
+
+  // Descend only into visible copies. Keep translations camera-relative in
+  // fixed point until a whole subtree is small enough to sample in pixels.
+  function deepGeometry(hits){
+    const Q=1n<<448n,S=2**448,pixel=S*unit;
+    const fixed=n=>BigInt(n*S),abs=n=>n<0n?-n:n;
+    const W=fixed(w*unit/2),H=fixed(h*unit/2);
+    const px=n=>Number(n)/pixel;
+    function dot(x,y,str){
+      if(x>=0&&x<w&&y>=0&&y<h)hits[(y|0)*w+(x|0)]+=str;
+    }
+    // Clip long branches before conversion, even when their endpoints
+    // are millions of viewport widths away.
+    function segment(x,y,dx,dy){
+      if(abs(x)>W+abs(dx)||abs(y)>H+abs(dy))return;
+      let lo=0n,hi=Q;
+      for(const [p,d,r] of [[x,dx,W],[y,dy,H]]){
+        if(!d)continue;
+        let a=(-r-p)*Q/d,b=(r-p)*Q/d;
+        if(a>b)[a,b]=[b,a];
+        if(a>lo)lo=a;if(b<hi)hi=b;
+      }
+      if(lo>=hi)return;
+      const u=px(x+dx*lo/Q)+w/2,v=px(y+dy*lo/Q)+h/2;
+      const du=px(dx*(hi-lo)/Q),dv=px(dy*(hi-lo)/Q);
+      const steps=Math.ceil(Math.hypot(du,dv)*2);
+      for(let i=0;i<steps;i++)dot(u+du*i/steps,v+dv*i/steps,1.4);
+    }
+    if(id==='tree'){
+      const stack=[[-fx,fixed(1.2)-fy,fixed(.86),0,0]];
+      const cutoff=fixed(span*.0025);
+      let visited=0;
+      while(stack.length&&visited++<60000){
+        const [x,y,len,angle,depth]=stack.pop();
+        if(abs(x)>W+len*4n||abs(y)>H+len*4n)continue;
+        const theta=angle*Math.PI/180;
+        const dx=len*fixed(Math.sin(theta))/Q,dy=-len*fixed(Math.cos(theta))/Q;
+        segment(x,y,dx,dy);
+        if(len<cutoff)continue;
+        // Keep the original first 12 forks, continuing at the last angle.
+        const spread=Math.max(30,52-2*depth);
+        for(const sign of [-1,1])stack.push([x+dx,y+dy,len*685n/1000n,angle+sign*spread,depth+1]);
+      }
+      return;
+    }
+    const fern=id==='fern';
+    // Each map stores the two affine rows (hundredths) and its probability.
+    const maps=fern?[[0,0,0,0,16,0,.01],[85,4,0,-4,85,160,.85],
+      [20,-26,0,23,22,160,.07],[-15,28,0,26,24,44,.07]]:
+      [[50,0,-68,0,50,56,1/3],[50,0,68,0,50,56,1/3],[50,0,0,0,50,-62,1/3]];
+    const transforms=maps.map(row=>row.slice(0,6).map(BigInt));
+    const stack=[fern?[fixed(.245),0n,fixed(-.0392)-fx,0n,fixed(-.245),fixed(1.225)-fy,0]:
+      [Q,0n,-fx,0n,Q,-fy,0]];
+    const leaves=[];
+    let peak=-Infinity,visited=0;
+    const cutoff=fixed(span*(fern ? .22:.65));
+    while(stack.length&&visited++<30000){
+      const [a,b,e,c,d,f,logP]=stack.pop();
+      const rx=fern?3n*abs(a)+5n*abs(b):2n*(abs(a)+abs(b));
+      const ry=fern?3n*abs(c)+5n*abs(d):2n*(abs(c)+abs(d));
+      if(abs(e+(fern?5n*b:0n))>W+rx||abs(f+(fern?5n*d:0n))>H+ry)continue;
+      if(rx<cutoff&&ry<cutoff){
+        leaves.push([px(a),px(b),px(e)+w/2,px(c),px(d),px(f)+h/2,logP]);
+        peak=Math.max(peak,logP);continue;
+      }
+      for(let j=0;j<maps.length;j++){
+        const [u,v,x,r,s,y]=transforms[j];
+        if(fern&&j===0){segment(e,f,b*16n/10n,d*16n/10n);continue}
+        stack.push([(a*u+b*r)/100n,(a*v+b*s)/100n,e+(a*x+b*y)/100n,
+          (c*u+d*r)/100n,(c*v+d*s)/100n,f+(c*x+d*y)/100n,logP+Math.log(maps[j][6])]);
+      }
+    }
+    let total=0;
+    for(const leaf of leaves)total+=Math.exp(leaf[6]-peak);
+    let seed=29173,x=0,y=0;
+    const samples=Math.min(preview?160000:2400000,w*h*3);
+    if(wasm){
+      const {ex,memory,ensure}=wasm;
+      const hitsPtr=hits.byteOffset,leavesPtr=(hitsPtr+hits.byteLength+15)&~15;
+      const nL=leaves.length;
+      if(nL>0&&total>0){
+        ensure(leavesPtr+nL*56);
+        const lf=new Float64Array(memory.buffer,leavesPtr,nL*7);
+        for(let i=0;i<nL;i++){
+          const L=leaves[i],o=i*7;
+          lf[o]=L[0];lf[o+1]=L[1];lf[o+2]=L[2];lf[o+3]=L[3];lf[o+4]=L[4];lf[o+5]=L[5];
+          lf[o+6]=Math.round(samples*Math.exp(L[6]-peak)/total);
+        }
+        ex.sample_deep_ifs(hitsPtr,w,h,fern?1:0,leavesPtr,nL);
+      }
+      return;
+    }
+    for(const [a,b,e,c,d,f,p] of leaves){
+      const count=Math.round(samples*Math.exp(p-peak)/total);
+      for(let i=0;i<count;i++){
+        seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;
+        const t=(seed>>>0)/4294967296;
+        const m=maps[fern?(t<.01?0:t<.86?1:t<.93?2:3):Math.floor(t*3)];
+        const nx=(m[0]*x+m[1]*y+m[2])/100;
+        y=(m[3]*x+m[4]*y+m[5])/100;x=nx;
+        dot(a*x+b*y+e,c*x+d*y+f,fern ? .7:.3);
+      }
     }
   }
 
@@ -168,6 +568,23 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
     const budget=preview?Math.min(exactTotal,Math.max(40000,Math.min(200000,w*h*2.0))):exactTotal;
     const boost=budget<exactTotal?exactTotal/budget:1;
     const str=0.3*(boost>1?Math.pow(boost,0.75):1);
+    if(wasm){
+      const {ex,memory,ensure}=wasm;
+      const hitsPtr=hits.byteOffset,leavesPtr=(hitsPtr+hits.byteLength+15)&~15;
+      const invVis=budget/visProb,nL=leaves.length>>2;
+      ensure(leavesPtr+nL*32);
+      const lf=new Float64Array(memory.buffer,leavesPtr,nL*4);
+      let cnt=0;
+      for(let i=0;i<leaves.length;i+=4){
+        const steps=Math.round(leaves[i+3]*invVis);
+        if(steps<=0)continue;
+        const o=cnt*4;
+        lf[o]=leaves[i+2]*invUnit;lf[o+1]=(leaves[i]-cx)*invUnit+hw;lf[o+2]=(leaves[i+1]-cy)*invUnit+hh;lf[o+3]=steps;
+        cnt++;
+      }
+      if(cnt>0)ex.sample_sierpinski_shallow(hitsPtr,w,h,str,leavesPtr,cnt);
+      return;
+    }
     let x=0,y=0;
     for(let i=0;i<24;i++){
       s^=s<<13;s^=s>>>17;s^=s<<5;
@@ -243,6 +660,23 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
     const budget=preview?Math.min(exactTotal,Math.max(50000,Math.min(240000,w*h*2.4))):exactTotal;
     const boost=budget<exactTotal?exactTotal/budget:1;
     const str=0.7*(boost>1?Math.pow(boost,0.65):1);
+    if(wasm){
+      const {ex,memory,ensure}=wasm;
+      const hitsPtr=hits.byteOffset,leavesPtr=(hitsPtr+hits.byteLength+15)&~15;
+      const invVis=budget/visProb,nL=done.length;
+      ensure(leavesPtr+nL*56);
+      const lf=new Float64Array(memory.buffer,leavesPtr,nL*7);
+      let cnt=0;
+      for(let i=0;i<nL;i++){
+        const L=done[i],steps=Math.round(L.p*invVis);
+        if(steps<=0)continue;
+        const o=cnt*7;
+        lf[o]=L.a;lf[o+1]=L.b;lf[o+2]=L.e;lf[o+3]=L.c;lf[o+4]=L.d;lf[o+5]=L.f;lf[o+6]=steps;
+        cnt++;
+      }
+      if(cnt>0)ex.sample_fern_shallow(hitsPtr,w,h,str,leavesPtr,cnt);
+      return;
+    }
     let x=0,y=0;
     for(let i=0;i<24;i++){
       s^=s<<13;s^=s>>>17;s^=s<<5;
@@ -274,9 +708,27 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
   }
 
   if(id==='tree'||id==='sierpinski'||id==='fern'){
+    if(wasm&&(id==='sierpinski'||id==='fern')){
+      const {ex,memory,lutRPtr,lutGPtr,lutBPtr,ensure,syncLut}=wasm;
+      syncLut(id,lutR,lutG,lutB);
+      const byteLen=w*h*4;
+      const outPtr=wasm.workBase();
+      const hitsPtr=(outPtr+byteLen+15)&~15;
+      const leavesPtr=(hitsPtr+byteLen+15)&~15;
+      ensure(leavesPtr);
+      ex.fill_bg(outPtr,w,h,cx,cy,unit,preview?1:0);
+      const hitsView=new Float32Array(memory.buffer,hitsPtr,w*h);
+      hitsView.fill(0);
+      if(fx!==undefined)deepGeometry(hitsView);
+      else if(id==='sierpinski')renderSierpinski(hitsView,w,h,cx,cy,unit,invUnit,zoom,preview);
+      else renderFern(hitsView,w,h,cx,cy,invUnit,zoom,preview);
+      ex.apply_hits(outPtr,hitsPtr,w*h,lutRPtr,lutGPtr,lutBPtr);
+      return new Uint8ClampedArray(memory.buffer.slice(outPtr,outPtr+byteLen));
+    }
     fillBg(pixels,w,h,cx,cy,unit,preview);
     const hits=new Float32Array(w*h);
-    if(id==='tree')renderTree(hits,w,h,cx,cy,unit,invUnit,preview);
+    if(fx!==undefined)deepGeometry(hits);
+    else if(id==='tree')renderTree(hits,w,h,cx,cy,unit,invUnit,preview);
     else if(id==='sierpinski')renderSierpinski(hits,w,h,cx,cy,unit,invUnit,zoom,preview);
     else renderFern(hits,w,h,cx,cy,invUnit,zoom,preview);
     applyHits(pixels,hits,lutR,lutG,lutB);
@@ -296,6 +748,53 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
     return (u>0?0:v>0?40:80)+n;
   }
 
+  // N(z) = (2z + 1/z²)/3. Follow a fixed-point reference until
+  // the pixel separates enough to finish with ordinary complex numbers.
+  function deepNewton(){
+    const Q=1n<<448n,S=2**448,orbit=[];
+    const limit=80+Math.ceil(Math.log2(zoom)*5);
+    let x=fx,y=fy;
+    for(let n=0;n<limit;n++){
+      const u=Number(x)/S,v=Number(y)/S,r=u*u+v*v;
+      orbit.push([u,v]);
+      if(r<1e-24||r>1e24)break;
+      const den=(x*x+y*y)**2n;
+      const nx=(2n*x+(x*x-y*y)*Q**3n/den)/3n;
+      const ny=(2n*y-2n*x*y*Q**3n/den)/3n;
+      if(Math.hypot(Number(nx-x)/S,Number(ny-y)/S)<.0000316228)break;
+      x=nx;y=ny;
+    }
+    function basin(dx,dy){
+      let n=0;
+      for(;n<orbit.length-1;n++){
+        const [a,b]=orbit[n],r=a*a+b*b;
+        if(dx*dx+dy*dy>1e-10*r)break;
+        // Difference of reciprocal squares, factored to avoid cancellation.
+        const u=a+dx,v=b+dy,t=u*u+v*v;
+        const p=(a*u-b*v)/(r*t),q=-(a*v+b*u)/(r*t);
+        const f=(a/r+u/t),g=-(b/r+v/t);
+        const re=(2-p*f+q*g)/3,im=-(p*g+q*f)/3;
+        const next=re*dx-im*dy;
+        dy=re*dy+im*dx;dx=next;
+      }
+      let u=orbit[n][0]+dx,v=orbit[n][1]+dy;
+      for(;n<limit;n++){
+        const mag=Math.max(Math.abs(u),Math.abs(v));
+        if(!mag)break;
+        if(mag>1e10){
+          const skip=Math.ceil(Math.log(mag/1e9)/Math.log(1.5)),scale=(2/3)**skip;
+          u*=scale;v*=scale;n+=skip-1;continue;
+        }
+        const r=u*u+v*v,a=u/r,b=v/r;
+        const du=(a*a-b*b-u)/3,dv=(-2*a*b-v)/3;
+        u+=du;v+=dv;
+        if(du*du+dv*dv<1e-9)break;
+      }
+      return (u>0?0:v>0?40:80)+n%40;
+    }
+    return basin;
+  }
+
   function renderNewton(pxs,w,h,cx,cy,unit,lutR,lutG,lutB,preview){
     const hw=w*0.5,hh=h*0.5;
     const nR=new Float32Array(120),nG=new Float32Array(120),nB=new Float32Array(120);
@@ -309,6 +808,17 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
       nR[80+n]=r;nG[80+n]=g;nB[80+n]=b*1.75;
     }
     let s=14739^0x9e3779b9;
+    if(fx!==undefined){
+      const basin=deepNewton();
+      const wave=preview?0:3*Math.sin(cx*7+Math.sin(cy*8+cx));
+      for(let y=0,k=0;y<h;y++)for(let x=0;x<w;x++,k+=4){
+        const c=basin((x-hw)*unit,(y-hh)*unit);
+        s^=s<<13;s^=s>>>17;s^=s<<5;
+        const base=7+((s&1023)*0.009765625-5)+wave;
+        pxs[k]=base+nR[c];pxs[k+1]=base+3+nG[c];pxs[k+2]=base+10+nB[c];pxs[k+3]=255;
+      }
+      return;
+    }
     if(preview&&w>=8&&h>=8){
       const buf=new Int16Array(w*h);
       buf.fill(-1);
@@ -497,12 +1007,12 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
     return {cR,cG,cB,maxIdx:cLen-2};
   }
 
-  function shadeCounts(pxs,counts,w,h,cScale,tbl){
+  function shadeCounts(pxs,counts,w,h,cScale,tbl,wave=0){
     const {cR,cG,cB,maxIdx}=tbl;
     let s=14739^0x9e3779b9;
     for(let i=0,n=w*h;i<n;i++){
       s^=s<<13;s^=s>>>17;s^=s<<5;
-      const base=7+((s&1023)*0.009765625-5),count=counts[i],k=i<<2;
+      const base=7+((s&1023)*0.009765625-5)+wave,count=counts[i],k=i<<2;
       if(count<0){
         pxs[k]=base;pxs[k+1]=base+3;pxs[k+2]=base+10;pxs[k+3]=255;
       }else{
@@ -653,452 +1163,29 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false}) {
     tbl=buildColorTable(max,cScale,lutR,lutG,lutB);
     mem.tblId=id;mem.tblMax=max;mem.tblScale=cScale;mem.tbl=tbl;
   }
-  if(preview&&w>=8&&h>=8)renderEscapePreview(pixels,w,h,cx,cy,unit,max,kind,cScale,tbl);
+  if(fx!==undefined){
+    const evaluate=deepEvaluator(kind,fx,fy,max-1,Math.hypot(w,h)*unit/2);
+    const counts=new Float32Array(w*h);
+    for(let y=0;y<h;y++){
+      const dy=(y-h/2)*unit;
+      for(let x=0;x<w;x++)counts[y*w+x]=evaluate((x-w/2)*unit,dy);
+    }
+    // At these spans the decorative wave is constant across the frame.
+    shadeCounts(pixels,counts,w,h,cScale,tbl,preview?0:3*Math.sin(cx*7+Math.sin(cy*8+cx)));
+  }
+  else if(preview&&w>=8&&h>=8)renderEscapePreview(pixels,w,h,cx,cy,unit,max,kind,cScale,tbl);
   else renderEscapeFull(pixels,w,h,cx,cy,unit,max,kind,cScale,tbl);
   return pixels;
 }
+renderField.initWasm=astralWasm;
+// Recover the current frame if a device cannot grow WASM memory or a kernel traps.
+function renderJob(job){
+  if(job.bands)return renderField(job);
+  try{return renderField(job)}
+  catch(error){
+    if(!renderField._w)throw error;
+    renderField._w=null;
+    return renderField(job);
+  }
+}
 
-window.KX = window.KX || {};
-(()=>{
-  const $=s=>document.querySelector(s);
-  const sky=$('#astral'),field=$('#field'),overlay=$('#growth');
-  const btnIn=$('#sky-in'),btnOut=$('#sky-out'),skyName=$('#sky-name'),skyCount=$('#sky-count'),skyMotion=$('#sky-motion');
-  const ctx=field.getContext('2d',{alpha:false}), g=overlay.getContext('2d');
-  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-  // Each window opens on a different feature of the complex plane.
-  const windows=[
-    ['dendrite','Julia Dendrite',0,0,1.72],
-    ['mandelbrot','Seahorse Valley',-.74365,.13183,.005],
-    ['fern','Barnsley Fern',0,0,3.15],
-    ['julia','Julia Set',0,0,2.06],
-    ['burning-ship','Burning Ship',-1.755,-.027,.069],
-    ['tree','Branching Tree',0,.05,3.15],
-    ['tricorn','Tricorn',-.12,0,2.94],
-    ['sierpinski','Sierpiński Triangle',0,0,3.25],
-    ['newton','Newton’s Basins',0,0,2.05]
-  ];
-  let workerFailed=false;
-  let idx=0,view,worker,inFlight,queued,refineTimer,glintTimer,request=0;
-  let width,height,paused=false,time=0,frame,previous=0,stars=[],edges=[],dust=[];
-  const pointers=new Map();
-  const tau=2*Math.PI;
-  const starX=new Float64Array(16),starY=new Float64Array(16);
-  for(let i=0;i<16;i++){
-    const r=i%2 ? .14 : i%4 ? .45 : 1,a=tau*i/16;
-    starX[i]=r*Math.cos(a);starY[i]=r*Math.sin(a);
-  }
-  const cache=document.createElement('canvas');
-  const cacheCtx=cache.getContext('2d');
-  let cached,cachedInField=false,glints=[],moveFrame,moving=false,previewBudget=36000;
-
-  // A few bright samples on the fractal itself catch the light in succession.
-  function lightPoints({w,h},pixels){
-    glints=[];
-    for(let n=0;n<16000 && glints.length<480;n++){
-      const i=Math.floor(Math.random()*w*h);
-      if(pixels[i*4]>144&&pixels[i*4+1]>107){
-        glints.push({x:(i%w)*width/w,y:Math.floor(i/w)*height/h,phase:Math.random()*tau});
-      }
-    }
-  }
-
-  function startWorker(){
-    if(!window.Worker||workerFailed)return;
-    const source=fieldPalette.toString()+'\n'+renderField.toString()+`
-      onmessage=({data})=>{
-        const t0=performance.now();
-        const result=renderField(data);
-        postMessage({job:data,result,ms:performance.now()-t0},[result.buffer]);
-      };`;
-    const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
-    try{
-      worker=new Worker(url);
-      worker.onmessage=({data})=>complete(data.job,data.result,data.ms);
-      worker.onerror=()=>{
-        workerFailed=true;
-        worker.terminate();worker=null;
-        inFlight=null;queued=null;draw(false);
-      };
-    }catch{worker=null;workerFailed=true}
-    finally{URL.revokeObjectURL(url)}
-  }
-  function snapshotCache(){
-    if(!cached||!cachedInField)return;
-    if(cache.width!==field.width||cache.height!==field.height){
-      cache.width=field.width;cache.height=field.height;
-    }
-    cacheCtx.drawImage(field,0,0);
-    cachedInField=false;
-  }
-  function sizeField(previewBacking,wPx,hPx){
-    // A screen-density backing store is only useful for the finished image.
-    const wPixels=previewBacking?(wPx||width):overlay.width;
-    const hPixels=previewBacking?(hPx||height):overlay.height;
-    if(field.width!==wPixels||field.height!==hPixels){
-      field.width=wPixels;field.height=hPixels;
-    }
-    ctx.setTransform(wPixels/width,0,0,hPixels/height,0,0);
-  }
-  function showCache(){
-    snapshotCache();
-    sizeField(moving||Boolean(cached?.preview));
-    if(!cached||cached.id!==view.id){
-      ctx.fillStyle='#080d14';
-      ctx.fillRect(0,0,width,height);
-      return;
-    }
-    const scale=Math.min(width,height)/view.span;
-    const w=cached.span*scale*cache.width/Math.min(cache.width,cache.height);
-    const h=w*cache.height/cache.width;
-    const x=(width-w)/2+(cached.cx-view.cx)*scale;
-    const y=(height-h)/2+(cached.cy-view.cy)*scale;
-    if(x>0||y>0||x+w<width||y+h<height){
-      ctx.fillStyle='#080d14';
-      ctx.fillRect(0,0,width,height);
-    }
-    ctx.drawImage(cache,x,y,w,h);
-  }
-  // Keep the previous plate visible until the worker delivers the next one.
-  let lastPlate, fading;
-  function fadePrevious(){
-    if(!lastPlate)return;
-    const old=lastPlate;
-    lastPlate=null;
-    if(paused || reduced.matches){old.remove();return}
-    fading=old.animate([{opacity:1},{opacity:0}],{duration:410,easing:'ease-out'});
-    fading.onfinish=fading.oncancel=()=>old.remove();
-  }
-  function display(job,result){
-    if(cache.width!==job.w||cache.height!==job.h){
-      cache.width=job.w;cache.height=job.h;
-    }
-    cacheCtx.putImageData(new ImageData(result,job.w,job.h),0,0);
-    cached=job;cachedInField=false;showCache();
-  }
-  function makeCPUJob(preview,req){
-    const budget=preview?(worker?previewBudget:18000):worker?2350000:850000;
-    const ratio=Math.min(2,devicePixelRatio,Math.sqrt(budget/(width*height)));
-    return {...view,preview,request:req,w:Math.round(width*ratio),h:Math.round(height*ratio)};
-  }
-  function complete(job,result,ms){
-    inFlight=null;
-    if(job.preview && worker){
-      const elapsed=ms>0?ms:Math.max(1,performance.now()-job.started);
-      const target=Math.max(18000,Math.min(130000,job.w*job.h*Math.min(1.5,40/elapsed)));
-      previewBudget=previewBudget*0.35+target*0.65;
-    }
-    // Reproject completed previews even when fingers have moved since dispatch.
-    if(job.id===view.id && (job.request===request || (job.preview && moving && queued))){
-      display(job,result);
-      fadePrevious();
-      if(job.request===request&&!paused)lightPoints(job,result);
-    }
-    if(queued){
-      const next=queued;queued=null;
-      if(view)dispatch(makeCPUJob(next.preview,next.request));
-    }
-  }
-  function dispatch(job){
-    queued=null;
-    if(worker){
-      job.started=performance.now();
-      inFlight=job;worker.postMessage(job);
-    }
-    else complete(job,renderField(job));
-  }
-  // Sample a thumbnail once after settling. Never read back the full GPU frame.
-  const sample=document.createElement('canvas');
-  sample.width=sample.height=128;
-  const sampler=sample.getContext('2d',{willReadFrequently:true});
-  function scheduleGlints(req){
-    clearTimeout(glintTimer);
-    glintTimer=setTimeout(()=>{
-      glintTimer=null;
-      if(paused||moving||!cached||cached.request!==req)return;
-      sampler.drawImage(cachedInField?field:cache,0,0,128,128);
-      lightPoints({w:128,h:128},sampler.getImageData(0,0,128,128).data);
-    },50);
-  }
-  function drawGPU(preview){
-    if(!KX.fieldGPU)return false;
-    const ratio=Math.min(preview?1:2,devicePixelRatio,
-      Math.sqrt((preview?420000:2350000)/(width*height)));
-    const job={...view,preview,request,w:Math.round(width*ratio),h:Math.round(height*ratio)};
-    const source=KX.fieldGPU.render(job,fieldPalette(view.id));
-    if(!source)return false;
-    sizeField(preview,job.w,job.h);
-    ctx.drawImage(source,0,0,width,height);
-    cached=job;cachedInField=true;fadePrevious();
-    if(!preview&&!paused)scheduleGlints(request);
-    return true;
-  }
-  function draw(preview=true,fullIfGPU=false){
-    clearTimeout(refineTimer);clearTimeout(glintTimer);
-    if(preview||fullIfGPU)request++;
-    if(fullIfGPU && drawGPU(false)){
-      queued=null;
-      if(inFlight && !inFlight.preview){
-        worker.terminate();worker=null;inFlight=null;
-      }
-      return true;
-    }
-    if(preview){
-      refineTimer=setTimeout(()=>{
-        moving=false;
-        if(paused)paint();
-        draw(false);
-      },180);
-    }
-    const accelerated=drawGPU(preview);
-    // Don't leave interaction queued behind a multi-megapixel refinement.
-    if(inFlight && !inFlight.preview){
-      worker.terminate();worker=null;inFlight=queued=null;
-      if(!accelerated)startWorker();
-    }
-    if(accelerated){queued=null;return true;}
-    // Only the opening Dendrite already has a synchronous placeholder.
-    // Gestures must keep receiving previews even if adapter discovery stalls.
-    if(preview && fullIfGPU && view.id==='dendrite' && !cached && KX.fieldGPU?.pending()){
-      return false;
-    }
-    if(!worker && window.Worker)startWorker();
-    if(inFlight)queued={preview,request};
-    else dispatch(makeCPUJob(preview,request));
-    return false;
-  }
-  function onGPUReady(){
-    if(!view||inFlight&&!inFlight.preview)return;
-    if(moving){draw(true);return;}
-    if(!cached||cached.preview||cached.request!==request)draw(true,true);
-  }
-  function change(next){
-    cancelAnimationFrame(moveFrame);moveFrame=null;moving=false;
-    previewBudget=36000;
-    const previousView=view;
-    idx=(next+windows.length)%windows.length;
-    const [id,title,cx,cy,span]=windows[idx];
-    if(cached && view.id!==id && !paused && !reduced.matches){
-      fading?.cancel();
-      lastPlate=document.createElement('canvas');
-      lastPlate.setAttribute('aria-hidden','true');
-      lastPlate.style.pointerEvents='none';
-      lastPlate.width=field.width;
-      lastPlate.height=field.height;
-      lastPlate.getContext('2d').drawImage(field,0,0);
-      field.after(lastPlate);
-      skyName.animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'none'}],
-        {duration:280,easing:'ease-out'});
-    }
-    view={id,cx,cy,span,zoom:1};
-    field.setAttribute('aria-label',title+' fractal. Drag to move, pinch or scroll to zoom.');
-    skyName.textContent=title;
-    skyCount.textContent=String(idx+1).padStart(2,'0')+'  /  '+windows.length;
-    btnOut.disabled=false;
-    btnIn.disabled=false;
-    dust=[];glints=[];cached=null;cachedInField=false;
-    resetEdges();draw(true,true);
-    // Fill the opening reveal while the worker or GPU starts on the first view.
-    if(!cached && id==='dendrite' && !previousView){
-      const ratio=Math.sqrt(8000/(width*height));
-      const first={...view,preview:true,w:Math.round(width*ratio),h:Math.round(height*ratio)};
-      display(first,renderField(first));
-    }
-    paint();
-  }
-
-  // Recursively fork fine, slightly curved filaments. Store their lengths from
-  // the seed so that each fork grows only after its parent has reached it.
-  function plant(x,y,direction,size){
-    const lines=Array.from({length:7},()=>[]);
-    function fork(x,y,angle,length,depth,delay){
-      const bend=(Math.random()-.5)*.84;
-      const pieces=5;
-      for(let i=0;i<pieces;i++){
-        angle+=bend/pieces;
-        const x1=x+Math.cos(angle)*length/pieces,y1=y+Math.sin(angle)*length/pieces;
-        lines[depth].push({x,y,x1,y1,when:delay+i*length/pieces});
-        x=x1;y=y1;
-      }
-      if(depth>0){
-        const step=delay+length;
-        fork(x,y,angle+.28+Math.random()*.52,length*.68,depth-1,step);
-        fork(x,y,angle-.22-Math.random()*.69,length*.71,depth-1,step);
-      }
-    }
-    fork(x,y,direction,size,6,0);
-    return {x,y,lines,size,born:time-(paused?2500:0)};
-  }
-  function resetEdges(){
-    const d=Math.min(width,height);
-    edges=[];
-    for(const [x,y,a] of [[0,.08,.66],[1,.14,2.5],[0,.85,-.48],[1,.92,-2.45]]){
-      edges.push(plant(width*x,height*y,a,d*.148));
-    }
-  }
-  function star(x,y,size,alpha,brush=g){
-    brush.globalAlpha=alpha;
-    brush.fillStyle='#ffe2a3';
-    brush.beginPath();
-    brush.moveTo(x+size*starX[0],y+size*starY[0]);
-    for(let i=1;i<16;i++)brush.lineTo(x+size*starX[i],y+size*starY[i]);
-    brush.fill();
-  }
-  function filaments(g,v,age){
-    const fade=.96;
-    const head=v.size*age/520;
-    const curl=Math.sin(age*.00056+v.y)*.028;
-    g.save();g.translate(v.x,v.y);g.rotate(curl);g.translate(-v.x,-v.y);
-    g.strokeStyle='#ffc572';
-    g.lineCap='round';
-    v.lines.forEach((segments,d)=>{
-      g.globalAlpha=fade*(.48+d*.062);
-      g.lineWidth=.52+d*.18;
-      g.beginPath();
-      for(const s of segments){
-        if(s.when>head)continue;
-        g.moveTo(s.x,s.y);g.lineTo(s.x1,s.y1);
-      }
-      g.stroke();
-      for(let i=4;i<segments.length;i+=5){
-        const s=segments[i], distance=head-s.when;
-        if(distance>=0 && (!d||distance<10))star(s.x1,s.y1,distance<10?5:2,fade*.92,g);
-      }
-    });
-    g.restore();
-  }
-
-  function paint(){
-    g.clearRect(0,0,width,height);
-    g.globalCompositeOperation='lighter';
-    for(const s of stars){
-      const phase=time*.001*s.speed+s.phase;
-      const light=.61+.36*Math.sin(phase);
-      const x=s.x+Math.sin(phase*.5)*5,y=s.y+Math.cos(phase*.36)*6;
-      if(s.r>2)star(x,y,s.r,light);
-      else{
-        g.fillStyle=s.color;g.globalAlpha=light*.69;
-        g.fillRect(x,y,s.r,s.r);
-      }
-    }
-    for(const edge of edges)filaments(g,edge,time-edge.born);
-    for(const s of glints){
-      const shine=Math.sin(time*.0015+s.phase+s.x*.004);
-      if(shine>.965)star(s.x,s.y,3+85*(shine-.965),25*(shine-.965));
-    }
-    dust=dust.filter(s=>time-s.t<980);
-    for(const s of dust){
-      const f=(time-s.t)/980;
-      star(s.x+f*s.vx,s.y-f*31,s.r*(1-f),1-f);
-    }
-    g.globalAlpha=1;
-  }
-  function animate(now){
-    if(paused)return;
-    if(!moving && now-previous>=32){
-      time+=Math.min(50,now-previous);previous=now;paint();
-    }
-    frame=requestAnimationFrame(animate);
-  }
-  function motion(freeze){
-    cancelAnimationFrame(frame);paused=freeze;
-    skyMotion.textContent=paused?'Resume':'Pause';
-    if(!paused){previous=performance.now();frame=requestAnimationFrame(animate)}
-    else if(view) {
-      for(const v of edges)v.born=Math.min(v.born,time-2000);
-      paint();
-    }
-  }
-  function resize(){
-    const w=sky.clientWidth,h=sky.clientHeight;
-    const dpi=Math.min(2,devicePixelRatio,Math.sqrt(3500000/(w*h)));
-    const ow=Math.round(w*dpi),oh=Math.round(h*dpi);
-    if(view&&w===width&&h===height&&overlay.width===ow&&overlay.height===oh)return;
-    width=w;height=h;
-    overlay.width=ow;overlay.height=oh;
-    g.scale(dpi,dpi);
-    stars=Array.from({length:Math.min(1150,width*height/870)},(_,i)=>({
-      x:Math.random()*width,y:Math.random()*height,speed:.55+Math.random()*1.8,phase:Math.random()*tau,
-      color:i%3?'#f6c17a':'#7fcac4',r:i%23?Math.random()*1.45+.38:Math.random()*5+2
-    }));
-    if(view){
-      glints=[];resetEdges();if(!draw())showCache();paint();
-    }
-  }
-
-  function move(x,y,dx,dy,factor=1){
-    glints=[];
-    const limit=['tree','sierpinski','fern'].includes(view.id)?12:100000;
-    const zoom=Math.min(limit,Math.max(.42,view.zoom*factor));
-    const size=view.span*view.zoom/zoom;
-    const d=Math.min(width,height);
-    view.cx+=((x-width/2)*(view.span-size)-dx*view.span)/d;
-    view.cy+=((y-height/2)*(view.span-size)-dy*view.span)/d;
-    view.span=size;view.zoom=zoom;
-    const atMax=zoom>=limit,atMin=zoom<=.42;
-    if(btnIn.disabled!==atMax)btnIn.disabled=atMax;
-    if(btnOut.disabled!==atMin)btnOut.disabled=atMin;
-    clearTimeout(refineTimer);clearTimeout(glintTimer);
-    if(moveFrame!=null)return;
-    moving=true;
-    moveFrame=requestAnimationFrame(()=>{
-      moveFrame=null;
-      if(!draw())showCache();
-    });
-  }
-  let dragged=false;
-  function gesture(){
-    const [a,b]=pointers.values();
-    if(!b)return {...a,gap:1};
-    return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,gap:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
-  }
-  field.onpointerdown=e=>{
-    if(e.button!==0)return;
-    field.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
-    dragged=pointers.size>1;
-  };
-  field.onpointermove=e=>{
-    const x=e.clientX,y=e.clientY;
-    if(!paused&&!pointers.size){
-      dust.push({x,y,r:Math.random()*5+2,t:time,vx:(Math.random()-.5)*39});
-      if(dust.length>80)dust.shift();
-    }
-    if(!pointers.has(e.pointerId))return;
-    const from=gesture();
-    const old=pointers.get(e.pointerId);
-    if(!dragged&&Math.hypot(x-old.x,y-old.y)<5)return;
-    dragged=true;
-    pointers.set(e.pointerId,{x,y});
-    const to=gesture();
-    move(to.x,to.y,to.x-from.x,to.y-from.y,to.gap/from.gap);
-  };
-  field.onpointerup=e=>{
-    pointers.delete(e.pointerId);
-  };
-  field.onlostpointercapture=e=>pointers.delete(e.pointerId);
-  field.addEventListener('wheel',e=>{
-    e.preventDefault();
-    move(e.clientX,e.clientY,0,0,Math.exp(Math.max(-.5,Math.min(.5,-e.deltaY*.002))));
-  },{passive:false});
-  $('#sky-in').onclick=()=>move(width/2,height/2,0,0,1.65);
-  $('#sky-out').onclick=()=>move(width/2,height/2,0,0,1/1.65);
-  $('#sky-reset').onclick=()=>change(idx);
-  $('#sky-motion').onclick=()=>motion(!paused);
-  $('#prev-plate').onclick=()=>change(idx-1);
-  $('#next-plate').onclick=()=>change(idx+1);
-  document.onkeydown=e=>{
-    if(e.metaKey||e.ctrlKey||e.altKey)return;
-    if(e.key==='ArrowRight')change(idx+1);
-    else if(e.key==='ArrowLeft')change(idx-1);
-    else if(e.key==='+'||e.key==='=')btnIn.click();
-    else if(e.key==='-')btnOut.click();
-    else if(e.key==='0')change(idx);
-    else return;
-    e.preventDefault();
-  };
-  window.addEventListener('resize',resize);
-  KX.fieldGPU?.start(onGPUReady);
-  motion(reduced.matches);
-  resize();
-  change(0);
-})();
