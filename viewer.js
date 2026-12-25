@@ -159,7 +159,7 @@ function formatZoom(zoom) {
 }
 
 function formatMs(ms) {
-  if (!(ms > 0) || !Number.isFinite(ms)) return '0 ms';
+  if (ms === null || ms === undefined || !(ms > 0) || !Number.isFinite(ms)) return '';
   if (ms < 10) return ms.toFixed(1) + ' ms';
   if (ms < 1000) return Math.round(ms) + ' ms';
   return (ms / 1000).toFixed(2) + ' s';
@@ -291,7 +291,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     let lastBackend = 'JS';
     let gpuBackendName = null;
-    let lastFrameMs = 0;
+    let lastFrameMs = null;
+    let gpuTimingToken = 0;
+    let gpuSyncState = null;
     let lastSyncedHash = '';
     const listeners = new Set();
 
@@ -1061,6 +1063,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       const fresh = !cached || cached.id !== job.id || job.request >= (cached.request || 0);
       if (job.id === view.id && (job.request === request || (job.preview && moving && fresh))) {
+        cancelGPUTiming();
         lastBackend = classifyCPUBackend(job);
         lastFrameMs = elapsed;
         display(job, result);
@@ -1107,6 +1110,62 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return gpuBackendName;
     }
 
+    function cancelGPUTiming() {
+      gpuTimingToken++;
+      if (gpuSyncState) {
+        cancelAnimationFrame(gpuSyncState.raf);
+        try { gpuSyncState.gl.deleteSync(gpuSyncState.sync); } catch {}
+        gpuSyncState = null;
+      }
+    }
+
+    function measureGPUCompletion(source, backendName, t0) {
+      cancelGPUTiming();
+      const token = gpuTimingToken;
+      // Drop-in support for engine-gpu.js exposing finished() (e.g. WebGPU onSubmittedWorkDone).
+      if (typeof KX.fieldGPU?.finished === 'function') {
+        const done = KX.fieldGPU.finished();
+        if (done && typeof done.then === 'function') {
+          done.then(
+            () => {
+              if (token !== gpuTimingToken) return;
+              lastFrameMs = Math.max(0.1, performance.now() - t0);
+              notify();
+            },
+            () => {}
+          );
+          return;
+        }
+      }
+      // For WebGL2, poll a non-blocking fenceSync on rAF (never gl.finish on the main thread).
+      if (backendName === 'WebGL2') {
+        let gl;
+        try { gl = source.getContext('webgl2'); } catch {}
+        if (gl && typeof gl.fenceSync === 'function') {
+          const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+          if (sync) {
+            gl.flush();
+            const poll = () => {
+              if (token !== gpuTimingToken) return;
+              const status = gl.clientWaitSync(sync, 0, 0);
+              if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+                gl.deleteSync(sync);
+                gpuSyncState = null;
+                lastFrameMs = Math.max(0.1, performance.now() - t0);
+                notify();
+              } else if (status === gl.TIMEOUT_EXPIRED) {
+                gpuSyncState = { gl, sync, raf: requestAnimationFrame(poll) };
+              } else {
+                gl.deleteSync(sync);
+                gpuSyncState = null;
+              }
+            };
+            gpuSyncState = { gl, sync, raf: requestAnimationFrame(poll) };
+          }
+        }
+      }
+    }
+
     function drawGPU(preview) {
       if (!window.KX || !KX.fieldGPU) return false;
       const budget = preview ? gpuPreviewBudget : 2350000;
@@ -1134,14 +1193,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const t0 = performance.now();
       const source = KX.fieldGPU.render(job, fieldPalette(view.id));
       if (!source) return false;
-      const dt = Math.max(0.1, performance.now() - t0);
+      const submitDt = Math.max(0.1, performance.now() - t0);
       if (cached && cached.id === job.id) rememberOverview(cachedInField ? field : cache, cached);
       retainSharp(job);
       sizeField(moving || preview);
       if (keep) project(spare, sharp);
       else ctx.drawImage(source, 0, 0, width, height);
-      if (preview && (dt > 12 || gpuPreviewBudget < 420000)) {
-        const target = Math.max(24000, Math.min(420000, job.w * job.h * Math.min(1.5, 10 / dt)));
+      if (preview && (submitDt > 12 || gpuPreviewBudget < 420000)) {
+        const target = Math.max(24000, Math.min(420000, job.w * job.h * Math.min(1.5, 10 / submitDt)));
         gpuPreviewBudget = gpuPreviewBudget * 0.35 + target * 0.65;
       }
       if (!keep) rememberOverview(field, job);
@@ -1150,7 +1209,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       cached = job;
       cachedInField = true;
       lastBackend = detectGPUBackend(source);
-      lastFrameMs = dt;
+      // Do not display command submission time as a GPU render time; measure to completion when supported.
+      lastFrameMs = null;
+      measureGPUCompletion(source, lastBackend, t0);
       if (!preview) syncUrlHash();
       notify();
       return true;
@@ -1392,6 +1453,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const btnTheme = $('#btn-theme');
     const statZoom = $('#stat-zoom');
     const statBackend = $('#stat-backend');
+    const statTimeSep = $('#stat-time-sep');
     const statTime = $('#stat-time');
     const statCoords = $('#stat-coords');
     const statRe = $('#stat-re');
@@ -1528,7 +1590,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (selectEl && selectEl.value !== state.fractal.id) selectEl.value = state.fractal.id;
       if (statZoom) statZoom.textContent = formatZoom(state.view.zoom);
       if (statBackend) statBackend.textContent = state.backend;
-      if (statTime) statTime.textContent = formatMs(state.frameMs);
+      if (statTime) {
+        const formatted = formatMs(state.frameMs);
+        statTime.textContent = formatted;
+        statTime.hidden = !formatted;
+        if (statTimeSep) statTimeSep.hidden = !formatted;
+      }
       if (statCoords) {
         const minDim = Math.max(1, Math.min(state.width, state.height));
         const rx = formatCoord(state.view, 'x', minDim);
@@ -1601,6 +1668,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.shiftKey) {
+        const stepX = Math.max(1, Math.round(width * 0.1));
+        const stepY = Math.max(1, Math.round(height * 0.1));
+        if (e.key === 'ArrowRight') move(width / 2, height / 2, -stepX, 0, 1);
+        else if (e.key === 'ArrowLeft') move(width / 2, height / 2, stepX, 0, 1);
+        else if (e.key === 'ArrowDown') move(width / 2, height / 2, 0, -stepY, 1);
+        else if (e.key === 'ArrowUp') move(width / 2, height / 2, 0, stepY, 1);
+        else return;
+        e.preventDefault();
+        return;
+      }
       if (e.key === 'ArrowRight') select(idx + 1);
       else if (e.key === 'ArrowLeft') select(idx - 1);
       else if (e.key === '+' || e.key === '=') zoomBy(1.65);

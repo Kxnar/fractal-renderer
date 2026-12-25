@@ -95,7 +95,13 @@ test('page loads with no errors across backends (GPU/WebGL2, WASM workers, plain
       await page.goto(baseUrl + '/');
       await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), { timeout: 20000 });
       const s0 = await page.evaluate(() => window.FractalViewer.getState());
-      t.diagnostic(`${mode.name}: dendrite settled on backend="${s0.backend}" (${s0.frameMs.toFixed(1)} ms)`);
+      const timingNote = s0.frameMs === null ? 'gpu completion not exposed' : `${s0.frameMs.toFixed(1)} ms`;
+      t.diagnostic(`${mode.name}: dendrite settled on backend="${s0.backend}" (${timingNote})`);
+      if (s0.backend === 'WebGPU') {
+        // Without fieldGPU.finished(), submission time must never be displayed as a render time.
+        const timeHidden = await page.evaluate(() => document.querySelector('#stat-time').hidden);
+        assert.equal(timeHidden, true, 'WebGPU submission time must not be shown as render time');
+      }
       if (mode.disableGPU && !mode.blockWasm) {
         assert.match(s0.backend, /WASM/, `expected WASM backend in ${mode.name}, got ${s0.backend}`);
       }
@@ -435,6 +441,39 @@ test('phone viewport layout, locations panel, and deep link restore work cleanly
     } finally {
       await context.close();
     }
+  }
+});
+
+test('Shift+Arrow keys pan by about a tenth of the view', async () => {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 600 }, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  try {
+    await page.goto(baseUrl + '/');
+    await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled());
+    const start = await page.evaluate(() => window.FractalViewer.getState());
+    const startId = start.fractal.id;
+    const expectedDx = (Math.round(start.width * 0.1) * start.view.span) / Math.min(start.width, start.height);
+    const expectedDy = (Math.round(start.height * 0.1) * start.view.span) / Math.min(start.width, start.height);
+
+    await page.keyboard.press('Shift+ArrowRight');
+    const afterRight = await page.evaluate(() => window.FractalViewer.getState());
+    assert.equal(afterRight.fractal.id, startId, 'Shift+ArrowRight should pan, not switch fractals');
+    assert.ok(Math.abs(afterRight.view.cx - start.view.cx - expectedDx) < 1e-9, 'Shift+ArrowRight pan delta mismatch');
+
+    await page.keyboard.press('Shift+ArrowDown');
+    const afterDown = await page.evaluate(() => window.FractalViewer.getState());
+    assert.ok(Math.abs(afterDown.view.cy - start.view.cy - expectedDy) < 1e-9, 'Shift+ArrowDown pan delta mismatch');
+
+    await page.keyboard.press('Shift+ArrowLeft');
+    await page.keyboard.press('Shift+ArrowUp');
+    const back = await page.evaluate(() => window.FractalViewer.getState());
+    assert.ok(Math.abs(back.view.cx - start.view.cx) < 1e-9, 'Shift+ArrowLeft did not reverse pan');
+    assert.ok(Math.abs(back.view.cy - start.view.cy) < 1e-9, 'Shift+ArrowUp did not reverse pan');
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
   }
 });
 

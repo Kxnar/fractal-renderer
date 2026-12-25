@@ -284,12 +284,12 @@ test('deepEvaluator matches direct 448-bit BigInt iteration including folded map
 test('escape counts agree with 640-bit truth.json on stable samples (strict 0.05 tolerance)', t => {
   let passScenes = 0;
   let knownFailScenes = 0;
-  let nowPassingKnown = 0;
   let totalStable = 0;
   let okStable = 0;
   let totalAll = 0;
   let okAll = 0;
   const unexpectedFailures = [];
+  const unexpectedPasses = [];
 
   for (const s of truth) {
     const kind = KINDS.indexOf(s.id);
@@ -320,7 +320,7 @@ test('escape counts agree with 640-bit truth.json on stable samples (strict 0.05
     const key = `${s.name} | ${s.id} | ${s.zoom}`;
     if (badStable === 0) {
       passScenes++;
-      if (KNOWN_ITERATION_CAP_FAILURES.has(key)) nowPassingKnown++;
+      if (KNOWN_ITERATION_CAP_FAILURES.has(key)) unexpectedPasses.push(key);
     } else if (KNOWN_ITERATION_CAP_FAILURES.has(key) && nonCapErr === 0) {
       knownFailScenes++;
     } else {
@@ -329,11 +329,16 @@ test('escape counts agree with 640-bit truth.json on stable samples (strict 0.05
   }
 
   t.diagnostic(
-    `truth.json: ${passScenes}/${truth.length} scenes pass (${knownFailScenes} known iteration-cap failures, ${nowPassingKnown} known failures now passing); ` +
+    `truth.json: ${passScenes}/${truth.length} scenes pass (${knownFailScenes} known iteration-cap failures); ` +
       `stable samples ${okStable}/${totalStable} (${((100 * okStable) / totalStable).toFixed(2)}%); ` +
       `all samples ${okAll}/${totalAll} (${((100 * okAll) / totalAll).toFixed(2)}%)`
   );
   assert.deepEqual(unexpectedFailures, [], `Unexpected truth.json failures:\n${unexpectedFailures.join('\n')}`);
+  assert.deepEqual(
+    unexpectedPasses,
+    [],
+    `Listed KNOWN_ITERATION_CAP_FAILURES now pass — remove them from the list:\n${unexpectedPasses.join('\n')}`
+  );
 });
 
 test('WASM band rendering matches full rendering byte-for-byte', () => {
