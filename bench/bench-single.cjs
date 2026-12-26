@@ -1,33 +1,16 @@
 'use strict';
 
 // Single-thread CPU benchmark in Node: JS fallback vs WASM SIMD128 kernels.
-// Interleaves JS and WASM on every round and asserts byte-for-byte equality.
+// Interleaves JS and WASM on every round and asserts byte-for-byte equality on the
+// five escape-time fractals that execute full WASM SIMD128 kernels (tree runs JS on
+// both sides and deep fern/sierpinski share JS traversal, so they are excluded here).
 // Usage: node bench/bench-single.cjs [--rounds 7]
 
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { fixtures, fixed } = require('../test/fractal-fixtures.cjs');
-
-const ROOT = path.resolve(__dirname, '..');
-
-function quantile(arr, q) {
-  const s = arr.slice().sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.max(0, Math.floor(q * (s.length - 1))))];
-}
-
-function summarize(times) {
-  const s = times.slice().sort((a, b) => a - b);
-  const p25 = quantile(s, 0.25);
-  const p50 = quantile(s, 0.5);
-  const p75 = quantile(s, 0.75);
-  return {
-    median: +p50.toFixed(2),
-    iqr: +(p75 - p25).toFixed(2),
-    min: +s[0].toFixed(2),
-    max: +s[s.length - 1].toFixed(2),
-  };
-}
+const { ROOT, parseArg, summarize } = require('./common.cjs');
 
 function loadRenderer(withWasm) {
   const src = fs.readFileSync(path.join(ROOT, 'engine.js'), 'utf8');
@@ -79,9 +62,7 @@ function runSingleBench({ rounds = 7, silent = false } = {}) {
 }
 
 if (require.main === module) {
-  const idx = process.argv.indexOf('--rounds');
-  const rounds = idx >= 0 ? Number(process.argv[idx + 1]) : 7;
-  runSingleBench({ rounds });
+  runSingleBench({ rounds: Number(parseArg('rounds', 7)) });
 }
 
 module.exports = { runSingleBench };

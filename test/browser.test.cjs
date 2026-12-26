@@ -444,7 +444,7 @@ test('phone viewport layout, locations panel, and deep link restore work cleanly
   }
 });
 
-test('Shift+Arrow keys pan by about a tenth of the view', async () => {
+test('Shift+Arrow keys pan and Shift+Equal (+) zooms in', async () => {
   const context = await browser.newContext({ viewport: { width: 1000, height: 600 }, reducedMotion: 'reduce' });
   const page = await context.newPage();
   const errors = [];
@@ -471,17 +471,34 @@ test('Shift+Arrow keys pan by about a tenth of the view', async () => {
     const back = await page.evaluate(() => window.FractalViewer.getState());
     assert.ok(Math.abs(back.view.cx - start.view.cx) < 1e-9, 'Shift+ArrowLeft did not reverse pan');
     assert.ok(Math.abs(back.view.cy - start.view.cy) < 1e-9, 'Shift+ArrowUp did not reverse pan');
+
+    // Shift+Equal emits '+' with shiftKey=true; must zoom in rather than returning early
+    await page.keyboard.press('Shift+Equal');
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const afterPlus = await page.evaluate(() => window.FractalViewer.getState());
+    assert.ok(Math.abs(afterPlus.view.zoom - start.view.zoom * 1.65) < 1e-6, `Shift+Equal did not zoom: ${afterPlus.view.zoom}`);
+
+    await page.keyboard.press('Minus');
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const afterMinus = await page.evaluate(() => window.FractalViewer.getState());
+    assert.ok(Math.abs(afterMinus.view.zoom - start.view.zoom) < 1e-6, `Minus did not zoom back: ${afterMinus.view.zoom}`);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
   }
 });
 
-test('loads and renders directly from file:// with zero errors', async () => {
+test('loads and renders directly from file:// with zero page, console, or fetch errors', async () => {
   const context = await browser.newContext({ viewport: { width: 960, height: 600 }, reducedMotion: 'reduce' });
   const page = await context.newPage();
   const errors = [];
+  const consoleErrors = [];
+  const failedRequests = [];
   page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('requestfailed', req => failedRequests.push(`${req.url()} (${req.failure()?.errorText || 'failed'})`));
   try {
     const fileUrl = pathToFileURL(path.join(ROOT, 'index.html')).href;
     await page.goto(fileUrl);
@@ -495,6 +512,8 @@ test('loads and renders directly from file:// with zero errors', async () => {
     assert.equal(state.fractal.id, 'mandelbrot');
     assert.ok(state.renderSize[0] > 0 && state.renderSize[1] > 0);
     assert.deepEqual(errors, [], `page errors on file://: ${errors.join('; ')}`);
+    assert.deepEqual(consoleErrors, [], `console errors on file://: ${consoleErrors.join('; ')}`);
+    assert.deepEqual(failedRequests, [], `failed requests on file://: ${failedRequests.join('; ')}`);
   } finally {
     await context.close();
   }

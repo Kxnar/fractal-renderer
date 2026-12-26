@@ -1,4 +1,4 @@
-// node experiments/make-truth.cjs   (about a minute, eight threads) writes experiments/truth.json
+// node test/make-truth.cjs   (about a minute, eight threads) writes test/truth.json
 // stable[k] is 1 when moving the sample by a twentieth of a 1080p pixel in each direction changes its count
 // by less than 0.05. The other samples are chaotic within a pixel, so no single count is the right colour.
 // Reference escape counts from direct iteration with 640 fractional bits. No perturbation, no skipping,

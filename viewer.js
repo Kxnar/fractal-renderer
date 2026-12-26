@@ -322,6 +322,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function startWasm() {
       if (wasmStarted || typeof WebAssembly !== 'object') return;
+      if (location.protocol === 'file:' || wasmUrl.startsWith('file:')) return;
       wasmStarted = true;
       (async () => {
         let mod;
@@ -1668,14 +1669,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.shiftKey) {
+      if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         const stepX = Math.max(1, Math.round(width * 0.1));
         const stepY = Math.max(1, Math.round(height * 0.1));
         if (e.key === 'ArrowRight') move(width / 2, height / 2, -stepX, 0, 1);
         else if (e.key === 'ArrowLeft') move(width / 2, height / 2, stepX, 0, 1);
         else if (e.key === 'ArrowDown') move(width / 2, height / 2, 0, -stepY, 1);
         else if (e.key === 'ArrowUp') move(width / 2, height / 2, 0, stepY, 1);
-        else return;
         e.preventDefault();
         return;
       }
@@ -1706,6 +1706,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         width,
         height,
         backend: lastBackend,
+        wasmReady: Boolean(wasmModule && renderField._w),
         frameMs: lastFrameMs,
         settled: Boolean(cached && !cached.preview && cached.request === request && !inFlight),
         atMinZoom: Boolean(view && view.zoom <= MIN_ZOOM),
@@ -1717,47 +1718,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function exportPng() {
       return new Promise(resolve => {
         field.toBlob(blob => resolve(blob), 'image/png');
-      });
-    }
-
-    let completeHook = null;
-    const origCompleteFn = complete;
-    complete = function (job, result, ms) {
-      if (completeHook) {
-        inFlight = null;
-        const hook = completeHook;
-        completeHook = null;
-        hook(job, result);
-        return;
-      }
-      return origCompleteFn(job, result, ms);
-    };
-
-    function runFrameForBench(job, serial = false) {
-      return new Promise(resolve => {
-        if (!worker) startWorker();
-        const t0 = performance.now();
-        if (serial && worker) {
-          const orig = worker.onmessage;
-          worker.onmessage = ({ data }) => {
-            worker.onmessage = orig;
-            resolve({ pixels: data.result, ms: performance.now() - t0 });
-          };
-          worker.postMessage(job);
-          return;
-        }
-        job.started = t0;
-        completeHook = (j, pixels) => {
-          resolve({ pixels, ms: performance.now() - t0 });
-        };
-        if (worker) {
-          inFlight = job;
-          if (!parallelRender(job)) worker.postMessage(job);
-        } else {
-          const pixels = renderJob(job);
-          completeHook = null;
-          resolve({ pixels, ms: performance.now() - t0 });
-        }
       });
     }
 
@@ -1793,12 +1753,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       decodeViewHash,
       formatCoord: axis => (view ? formatCoord(view, axis, Math.min(width, height)) : '0'),
       formatZoom: () => (view ? formatZoom(view.zoom) : '1×'),
-      _bench: {
-        runFrame: runFrameForBench,
-        wasmReady: () => Boolean(wasmModule && renderField._w),
-        workerCount: () => (worker ? 1 + helpers.length : 0),
-        stopWorkers,
-      },
     };
   })();
 }

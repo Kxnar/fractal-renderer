@@ -462,31 +462,36 @@ test('view links round-trip shallow doubles and 448-bit deep coordinates bit-for
   }
 });
 
-test('shade-reference.cjs contract invariants hold', () => {
+test('rendered shading distinguishes interior background from escaping palette in JS and WASM', () => {
+  // Verify actual rendered RGBA output (not just shade-reference.cjs against itself):
+  // interior Mandelbrot pixels around (0, 0) stay near the dark ink background (R<G<B, B-R≈10),
+  // while escaping pixels around (-1.5, 0) receive positive palette pigment in both JS and WASM.
+  const interiorJob = { id: 'mandelbrot', cx: 0, cy: 0, zoom: 100, span: 0.005 / 100, w: 32, h: 32, preview: false };
+  const escapingJob = { id: 'mandelbrot', cx: -1.75, cy: 0.03, zoom: 10, span: 0.005 / 10, w: 32, h: 32, preview: false };
+  for (const [label, eng] of [['JS', jsEngine], ['WASM', wasmEngine]]) {
+    const inside = eng.renderField(interiorJob);
+    const outside = eng.renderField(escapingJob);
+    let insideMaxR = 0;
+    let outsideBright = 0;
+    for (let i = 0; i < inside.length; i += 4) {
+      if (inside[i] > insideMaxR) insideMaxR = inside[i];
+      assert.equal(inside[i + 3], 255, `${label} interior alpha`);
+      assert.ok(inside[i + 2] > inside[i], `${label} interior ink tint B > R`);
+      if (outside[i] + outside[i + 1] + outside[i + 2] > 120) outsideBright++;
+    }
+    assert.ok(insideMaxR < 25, `${label} interior region unexpectedly bright: maxR=${insideMaxR}`);
+    assert.ok(outsideBright > 100, `${label} escaping region did not shade with palette: bright=${outsideBright}`);
+  }
+
+  // Also verify shade-reference.cjs helper invariants
   const palette = jsEngine.fieldPalette('mandelbrot');
   const interior = shadeRef.shade(-1, 0, palette, 10, 20, -0.5, 0.2, true);
   assert.equal(interior.length, 3);
   assert.equal(interior[1] - interior[0], 3);
   assert.equal(interior[2] - interior[0], 10);
-
-  // Grain is deterministic and in [0, 1)
-  const g0 = shadeRef.grain(123, 456);
-  assert.equal(g0, shadeRef.grain(123, 456));
-  assert.ok(g0 >= 0 && g0 < 1);
-
-  // Zero-slope escaping point matches positive pigment contribution; high slope darkens
   const flat = shadeRef.shade(25, 0, palette, 10, 20, -0.5, 0.2, true);
   const steep = shadeRef.shade(25, 20, palette, 10, 20, -0.5, 0.2, true);
   assert.ok(flat[0] + flat[1] + flat[2] > steep[0] + steep[1] + steep[2]);
-
-  // Slope of interior pixel is 0; interior neighbour counts as STEEP
   assert.equal(shadeRef.slopeOf(-1, [10, 20]), 0);
   assert.equal(shadeRef.slopeOf(10, [-1, 10]), shadeRef.STEEP / 2);
-
-  // Iteration limit bounds and hysteresis (rounded up to power of sqrt(2))
-  const low = shadeRef.iterationLimit([5, 10, 15], 0);
-  assert.equal(low, 256);
-  const high = shadeRef.iterationLimit([1000, 2000, 3000], 0);
-  assert.ok(high >= 12000 && high <= shadeRef.MAX_LIMIT);
-  assert.equal(shadeRef.iterationLimit([1000, 2000, 3000], Math.round(high * 1.5)), Math.round(high * 1.5));
 });

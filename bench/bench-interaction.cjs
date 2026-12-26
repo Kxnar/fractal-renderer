@@ -7,50 +7,21 @@
 //
 // For each start depth, sends one wheel event per animation frame for 60 frames around a point
 // that keeps detail at every depth, then waits for the settled frame. Reports:
-//   dt      time between animation frames (p50, p95, iqr, max)
-//   detail  source texels per CSS pixel painted (1 = native at dpr 1) (p10, p50, iqr)
-//   exact   share of frames painted from a render of that exact view, rather than reprojection
-//   settle  last input to finished full-resolution frame, including the 60 ms debounce
+//   dt           time between animation frames (p50, p95, iqr, max)
+//   detail       source texels per CSS pixel painted (1 = native at dpr 1) (p10, p50, iqr)
+//   exact        share of frames painted from a render matching the exact camera geometry (not a numerical proof)
+//   frameBackends per-frame backend breakdown during the 60-frame zoom gesture
+//   settle       last input to finished full-resolution frame, including the 60 ms debounce
 
 const fs = require('node:fs');
-const path = require('node:path');
-const http = require('node:http');
 const { chromium } = require('playwright');
 const { fixtures, fixed } = require('../test/fractal-fixtures.cjs');
-
-const ROOT = path.resolve(__dirname, '..');
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.wasm': 'application/wasm',
-};
+const { parseArg, quantile, startStaticServer, launchArgs } = require('./common.cjs');
 
 const scenes = Object.fromEntries(
   [...fixtures, ['burning-ship', 0.069, '-2.0', '0.0'], ['tricorn', 2.94, '-2.0', '0.0']].map(s => [s[0], s])
 );
 const STARTS = [1, 1e3, 1e6, 1e30, 1e96];
-
-function q(arr, p) {
-  const s = arr.slice().sort((x, y) => x - y);
-  return s[Math.min(s.length - 1, Math.floor(p * s.length))];
-}
-
-function startStaticServer() {
-  const server = http.createServer((req, res) => {
-    const clean = (req.url || '/').split('?')[0];
-    const rel = clean === '/' ? '/index.html' : clean;
-    const file = path.join(ROOT, rel);
-    if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-      res.writeHead(404);
-      res.end();
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
-    fs.createReadStream(file).pipe(res);
-  });
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
-}
 
 async function runInteractionBench({
   modes = ['gpu', 'cpu'],
@@ -63,19 +34,9 @@ async function runInteractionBench({
 } = {}) {
   const server = await startStaticServer();
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  const launchArgs =
-    process.env.CHROME && !process.env.CI
-      ? [
-          '--enable-unsafe-webgpu',
-          '--ignore-gpu-blocklist',
-          '--enable-features=Vulkan',
-          '--use-angle=vulkan',
-          '--enable-gpu',
-        ]
-      : [];
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
-    args: launchArgs,
+    args: launchArgs(),
   });
   const browserVersion = browser.version();
   const report = [];
@@ -94,14 +55,16 @@ async function runInteractionBench({
       });
       await page.addInitScript(() => {
         const draw = CanvasRenderingContext2D.prototype.drawImage;
-        window.painted = { detail: 0, exact: false };
+        window.painted = { detail: 0, exact: false, backend: 'unknown' };
         CanvasRenderingContext2D.prototype.drawImage = function (image, x, y, w, h, ...rest) {
           if (this.canvas.id === 'field') {
             const cw = this.canvas.clientWidth;
             const ch = this.canvas.clientHeight;
+            const st = window.FractalViewer ? window.FractalViewer.getState() : null;
             window.painted = {
               detail: image.width / w,
               exact: Math.abs(x) < 0.01 && Math.abs(y) < 0.01 && Math.abs(w - cw) < 0.01 && Math.abs(h - ch) < 0.01,
+              backend: st ? st.backend : 'unknown',
             };
           }
           return draw.call(this, image, x, y, w, h, ...rest);
@@ -109,7 +72,7 @@ async function runInteractionBench({
       });
       await page.goto(baseUrl + '/');
       await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), { timeout: 20000 });
-      await page.waitForFunction(() => window.FractalViewer._bench.wasmReady(), { timeout: 20000 });
+      await page.waitForFunction(() => window.FractalViewer.getState().wasmReady, { timeout: 20000 });
 
       const backend =
         mode === 'cpu'
@@ -158,6 +121,7 @@ async function runInteractionBench({
                 await settle();
                 const dt = [];
                 const detail = [];
+                const frameBackends = {};
                 let exact = 0;
                 let last = await frame();
                 for (let i = 0; i < 60; i++) {
@@ -175,6 +139,8 @@ async function runInteractionBench({
                   last = now;
                   detail.push(window.painted.detail);
                   exact += window.painted.exact ? 1 : 0;
+                  const b = window.painted.backend || 'unknown';
+                  frameBackends[b] = (frameBackends[b] || 0) + 1;
                 }
                 const settleMs = await settle();
                 const st = window.FractalViewer.getState();
@@ -184,6 +150,7 @@ async function runInteractionBench({
                   dt,
                   detail,
                   exact: exact / 60,
+                  frameBackends,
                   settle: settleMs,
                   size: st.renderSize,
                   backend: st.backend,
@@ -204,25 +171,35 @@ async function runInteractionBench({
           const dt = s.flatMap(x => x.dt);
           const detail = s.flatMap(x => x.detail);
           const settles = s.map(x => x.settle);
+          const frameBackends = {};
+          for (const seg of s) {
+            for (const [k, v] of Object.entries(seg.frameBackends)) {
+              frameBackends[k] = (frameBackends[k] || 0) + v;
+            }
+          }
           const row = {
             mode,
             id,
             start,
-            dt50: +q(dt, 0.5).toFixed(2),
-            dtIqr: +(q(dt, 0.75) - q(dt, 0.25)).toFixed(2),
-            dt95: +q(dt, 0.95).toFixed(2),
+            dt50: +quantile(dt, 0.5).toFixed(2),
+            dtIqr: +(quantile(dt, 0.75) - quantile(dt, 0.25)).toFixed(2),
+            dt95: +quantile(dt, 0.95).toFixed(2),
             dtMax: +Math.max(...dt).toFixed(2),
-            detail10: +q(detail, 0.1).toFixed(3),
-            detail50: +q(detail, 0.5).toFixed(3),
-            detailIqr: +(q(detail, 0.75) - q(detail, 0.25)).toFixed(3),
+            detail10: +quantile(detail, 0.1).toFixed(3),
+            detail50: +quantile(detail, 0.5).toFixed(3),
+            detailIqr: +(quantile(detail, 0.75) - quantile(detail, 0.25)).toFixed(3),
             exact: +(s.reduce((a, x) => a + x.exact, 0) / s.length).toFixed(3),
-            settle50: +q(settles, 0.5).toFixed(1),
+            frameBackends,
+            settle50: +quantile(settles, 0.5).toFixed(1),
             settle: settles.map(x => +x.toFixed(1)),
             size: s[0].size,
             backend: s[0].backend,
           };
           report.push(row);
           if (!silent) {
+            const fb = Object.entries(frameBackends)
+              .map(([k, v]) => `${k}:${v}`)
+              .join(',');
             console.log(
               ' ',
               ('from ' + start.toExponential(0)).padEnd(11),
@@ -239,7 +216,7 @@ async function runInteractionBench({
               row.settle.map(x => x.toFixed(0)).join(' '),
               'at',
               row.size.join('x'),
-              `(${row.backend})`
+              `[${fb}] -> ${row.backend}`
             );
           }
         });
@@ -254,21 +231,18 @@ async function runInteractionBench({
 }
 
 if (require.main === module) {
-  const arg = (k, d) => {
-    const i = process.argv.indexOf('--' + k);
-    return i < 0 ? d : process.argv[i + 1];
-  };
-  const [width, height] = arg('size', '1920x1080').split('x').map(Number);
+  const [width, height] = parseArg('size', '1920x1080').split('x').map(Number);
   runInteractionBench({
-    modes: arg('mode', 'gpu,cpu').split(','),
-    ids: arg('ids', 'mandelbrot,julia,burning-ship').split(','),
+    modes: parseArg('mode', 'gpu,cpu').split(','),
+    ids: parseArg('ids', 'mandelbrot,julia,burning-ship').split(','),
     width,
     height,
-    dpr: +arg('dpr', 1),
-    rounds: +arg('rounds', 1),
+    dpr: +parseArg('dpr', 1),
+    rounds: +parseArg('rounds', 1),
   })
     .then(res => {
-      if (arg('json')) fs.writeFileSync(arg('json'), JSON.stringify(res, null, 2) + '\n');
+      const jsonOut = parseArg('json', null);
+      if (jsonOut) fs.writeFileSync(jsonOut, JSON.stringify(res, null, 2) + '\n');
     })
     .catch(e => {
       console.error(e);
