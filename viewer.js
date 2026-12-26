@@ -354,40 +354,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       })();
     }
 
-    // Xorshift32 is linear over GF(2), so we skip whole bands in O(log pixels)
-    // to give parallel strips the exact same grain as serial raster order.
-    const jumps = [];
-    function applyJump(matrix, state) {
-      let result = 0;
-      while (state) {
-        const bit = 31 - Math.clz32(state);
-        result ^= matrix[bit];
-        state ^= 1 << bit;
-      }
-      return result;
-    }
-    function advanceSeed(seed, pixels) {
-      for (let i = 0; pixels; i++, pixels >>>= 1) {
-        if (!jumps[i]) {
-          const prev = jumps[i - 1];
-          jumps[i] = Int32Array.from({ length: 32 }, (_, bit) => {
-            let x = 1 << bit;
-            if (prev) return applyJump(prev, prev[bit]);
-            x ^= x << 13;
-            x ^= x >>> 17;
-            return x ^ (x << 5);
-          });
-        }
-        if (pixels & 1) seed = applyJump(jumps[i], seed);
-      }
-      return seed;
-    }
-
     let helpers = [];
     let batch = null;
     let parallelFailed = false;
     let nextFrameId = 1;
-    const bufPool = [];
+    let bufPool = [];
     let idleTimer = null;
 
     function retire(thread) {
@@ -421,8 +392,27 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
     }
 
-    function receive({ data }) {
+    function sendChunk(cur, target) {
+      const ci = cur.next++;
+      const bands = cur.chunks[ci];
+      const rbuf = bufPool.pop();
+      const msg = { __p: 1, frameId: cur.frameId, job: cur.base, ci, bands, rbuf, rcap: cur.cap };
+      if (rbuf) target.postMessage(msg, [rbuf]);
+      else target.postMessage(msg);
+    }
+
+    function beginBatch(cur, limit) {
+      cur.job.limit = cur.base.limit = limit;
+      for (let i = 0; i < cur.count; i++) sendChunk(cur, i ? helpers[i - 1] : worker);
+    }
+
+    function receive({ data, target }) {
+      if (data.__survey) {
+        if (batch && data.frameId === batch.frameId) beginBatch(batch, data.limit);
+        return;
+      }
       if (!data.__p) {
+        if (data.limit) data.job.limit = data.limit;
         complete(data.job, data.result, data.ms);
         return;
       }
@@ -435,18 +425,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const { job, pixels } = cur;
       const bands = cur.chunks[data.ci];
       const rowBytes = job.w * 4;
-      if (bands.length === 3) {
+      if (bands.length === 2) {
         pixels.set(new Uint8Array(buf, 0, data.byteLen), bands[0] * rowBytes);
       } else {
         const viewBytes = new Uint8Array(buf, 0, data.byteLen);
         let pos = 0;
-        for (let i = 0; i < bands.length; i += 3) {
+        for (let i = 0; i < bands.length; i += 2) {
           const size = bands[i + 1] * rowBytes;
           pixels.set(viewBytes.subarray(pos, pos + size), bands[i] * rowBytes);
           pos += size;
         }
       }
       if (buf && bufPool.length < 16 && buf.byteLength >= cur.cap) bufPool.push(buf);
+      if (cur.next < cur.chunks.length) sendChunk(cur, target);
       if (--cur.remaining === 0) {
         batch = null;
         idleTimer = setTimeout(releaseHelpers, 10000);
@@ -459,6 +450,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         workerSource ||
         fieldPalette.toString() +
           '\n' +
+          iterationLimit.toString() +
+          '\n' +
           deepEvaluator.toString() +
           '\n' +
           astralWasm.toString() +
@@ -468,6 +461,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           renderJob.toString() +
           '\nrenderField.initWasm=astralWasm;' +
           `
+          let lastV=null;
+          const S448=2**448;
           onmessage=({data})=>{
             if(data&&data.__wasm){renderField.initWasm(data.__wasm);return;}
             if(data&&data.__p){
@@ -476,8 +471,26 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               return;
             }
             const t0=performance.now();
-            const result=renderJob(data);
-            postMessage({job:data,result,ms:performance.now()-t0},[result.buffer]);
+            let prevLimit=0;
+            if(lastV&&lastV.id===data.id&&data.span>0&&lastV.span>0){
+              const ratio=data.span/lastV.span;
+              if(ratio>.2&&ratio<5){
+                const precise=data.fx!==undefined&&lastV.fx!==undefined;
+                const dx=precise?Number(data.fx-lastV.fx)/S448:data.cx-lastV.cx;
+                const dy=precise?Number(data.fy-lastV.fy)/S448:data.cy-lastV.cy;
+                if(Math.hypot(dx,dy)<=2*Math.max(data.span,lastV.span))prevLimit=lastV.limit;
+              }
+            }
+            if(data.__survey){
+              const limit=renderField({...data,probeOnly:true,prevLimit});
+              lastV={id:data.id,cx:data.cx,cy:data.cy,fx:data.fx,fy:data.fy,span:data.span,limit};
+              postMessage({__survey:1,frameId:data.frameId,limit});
+              return;
+            }
+            const result=renderJob(prevLimit?{...data,prevLimit}:data);
+            const limit=renderField._lastLimit||0;
+            if(limit)lastV={id:data.id,cx:data.cx,cy:data.cy,fx:data.fx,fy:data.fy,span:data.span,limit};
+            postMessage({job:data,result,ms:performance.now()-t0,limit},[result.buffer]);
           };`;
       const url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
       try {
@@ -533,35 +546,35 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         parallelFailed = true;
         return false;
       }
-      const stripH = fx !== undefined ? 6 : 8;
+      const stripH = Math.max(8, Math.min(24, Math.floor(h / (count * 3))));
+      const strips = Math.ceil(h / stripH);
+      const initial = Math.max(1, Math.floor((strips * 2) / (count * 3)));
       const chunks = Array.from({ length: count }, () => []);
-      const rowCounts = new Int32Array(count);
-      let y = 0;
-      let seed = 14739 ^ 0x9e3779b9;
-      let slot = 0;
-      while (y < h) {
+      let assigned = 0;
+      for (let index = 0; index < strips; index++) {
+        const y = index * stripH;
         const rows = Math.min(stripH, h - y);
-        chunks[slot].push(y, rows, seed >>> 0);
-        rowCounts[slot] += rows;
-        seed = advanceSeed(seed, w * rows);
-        y += rows;
-        if (++slot === count) slot = 0;
+        if (index % 3 === 2 || assigned >= count * initial) chunks.push([y, rows]);
+        else chunks[assigned++ % count].push(y, rows);
       }
-      let maxRows = 0;
-      for (let i = 0; i < count; i++) if (rowCounts[i] > maxRows) maxRows = rowCounts[i];
-      const cap = maxRows * w * 4;
-      while (bufPool.length && bufPool[bufPool.length - 1].byteLength < cap) bufPool.pop();
+      const cap = initial * stripH * w * 4;
+      bufPool = bufPool.filter(buf => buf.byteLength >= cap);
       const frameId = nextFrameId++;
       const base = { id, w, h, span, cx: job.cx, cy: job.cy, zoom: job.zoom, preview: Boolean(job.preview), fx, fy };
       job._parallel = count;
-      batch = { job, frameId, cap, pixels: new Uint8ClampedArray(w * h * 4), chunks, remaining: count };
-      for (let i = 0; i < count; i++) {
-        const rbuf = bufPool.length ? bufPool.pop() : null;
-        const msg = { __p: 1, frameId, job: base, ci: i, bands: chunks[i], rbuf, rcap: cap };
-        const target = i ? helpers[i - 1] : worker;
-        if (rbuf) target.postMessage(msg, [rbuf]);
-        else target.postMessage(msg);
-      }
+      batch = {
+        job,
+        base,
+        frameId,
+        cap,
+        pixels: new Uint8ClampedArray(w * h * 4),
+        chunks,
+        count,
+        next: 0,
+        remaining: chunks.length,
+      };
+      if (job.limit) beginBatch(batch, job.limit);
+      else worker.postMessage({ ...base, __survey: 1, frameId });
       return true;
     }
 

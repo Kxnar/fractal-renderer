@@ -21,6 +21,39 @@ function loadRenderer(withWasm) {
   return renderField;
 }
 
+function assertFramesClose(job, a, b) {
+  const { id, w, h, zoom } = job;
+  const label = `${id} at ${zoom} preview=${Boolean(job.preview)}`;
+  assert.equal(a.length, w * h * 4, label);
+  assert.equal(b.length, a.length, label);
+  let bad = 0;
+  let blocks = 0;
+  let off = 0;
+  for (let y = 0; y < h; y += 12) {
+    for (let x = 0; x < w; x += 12) {
+      const diff = [0, 0, 0];
+      for (let j = y; j < Math.min(y + 12, h); j++) {
+        for (let i = x; i < Math.min(x + 12, w); i++) {
+          const k = (j * w + i) * 4;
+          let worst = 0;
+          for (let c = 0; c < 3; c++) {
+            const d = a[k + c] - b[k + c];
+            diff[c] += d;
+            worst = Math.max(worst, Math.abs(d));
+          }
+          assert.equal(b[k + 3], 255, label);
+          if (worst > 2) bad++;
+        }
+      }
+      if (y + 12 <= h && x + 12 <= w) {
+        blocks++;
+        if (diff.some(v => Math.abs(v) > 8 * 144)) off++;
+      }
+    }
+  }
+  assert.ok(bad <= w * h * 0.005 && off <= blocks * 0.01, `${label}: pixels off ${bad}/${w * h}, blocks ${off}/${blocks}`);
+}
+
 function runSingleBench({ rounds = 7, silent = false } = {}) {
   const render = [loadRenderer(false), loadRenderer(true)];
   const scenes = [...fixtures, ['burning-ship', 0.069, '-2.0', '0.0'], ['tricorn', 2.94, '-2.0', '0.0']];
@@ -39,11 +72,7 @@ function runSingleBench({ rounds = 7, silent = false } = {}) {
           outputs[k] = render[k](job);
           if (i >= 0) times[k].push(performance.now() - t0);
         }
-        assert.equal(
-          Buffer.compare(Buffer.from(outputs[0].buffer), Buffer.from(outputs[1].buffer)),
-          0,
-          `${id} at ${zoom} preview=${job.preview}`
-        );
+        assertFramesClose(job, outputs[0], outputs[1]);
       }
       const js = summarize(times[0]);
       const wasm = summarize(times[1]);

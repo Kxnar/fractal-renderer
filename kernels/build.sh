@@ -21,6 +21,7 @@ clang \
   -Wl,--initial-memory=262144 \
   -Wl,--strip-all \
   -Wl,--lto-O3 \
+  -I"$DIR" \
   "$SRC" \
   -o "$OUT"
 
