@@ -518,3 +518,318 @@ test('loads and renders directly from file:// with zero page, console, or fetch 
     await context.close();
   }
 });
+
+const truthScenes = JSON.parse(fs.readFileSync(path.join(__dirname, 'truth.json'), 'utf8'));
+const S448_NUM = 2 ** 448;
+function parseDecimal448(s) {
+  const neg = s[0] === '-';
+  const [i, f = ''] = s.replace('-', '').split('.');
+  const v = (BigInt(i + f) * (1n << 448n)) / 10n ** BigInt(f.length);
+  return neg ? -v : v;
+}
+
+function buildPatchedGPUProbeSource() {
+  let source = fs.readFileSync(path.join(ROOT, 'engine-gpu.js'), 'utf8');
+  function patch(from, to) {
+    assert.ok(source.includes(from), `engine-gpu.js shader changed, cannot find: ${from}`);
+    source = source.replaceAll(from, to);
+  }
+  patch('SLOTS=17', 'SLOTS=17+128');
+  patch('const data=new Float32Array(4*SLOTS)', 'const data=window.probeData=new Float32Array(4*SLOTS)');
+  patch(
+    'fn place(pixel:vec2f)->vec2f{return (pixel-u[0].xy*0.5)*u[1].x+u[1].yz;}',
+    `fn place(pixel:vec2f)->vec2f{
+      var k:i32=i32(pixel.x)+i32(pixel.y)*16;
+      var o:vec2f=u[17+(k>>1u)].xy;
+      if((k&1)==1){o=u[17+(k>>1u)].zw;}
+      return o*u[1].x+u[1].yz;
+    }`
+  );
+  patch(
+    'if(c.x< -8.0){return paint(pixel,0.0,0.0,vec3f(0.0));}',
+    `var v:f32=0.0;
+      if(c.x> -8.0){v=floor((c.x+4.0+c.y)*256.0+0.5);}
+      var hi:f32=floor(v/65536.0);var mid:f32=floor((v-hi*65536.0)/256.0);
+      if(u[0].x>0.0){return vec3f(hi,mid,v-hi*65536.0-mid*256.0)/255.0;}`
+  );
+  patch('FRAME=9', 'FRAME=1e9');
+  patch(':k>.5?Infinity:0', ':0');
+  return source;
+}
+
+async function runGPUBackendTest(t, kind) {
+  const context = await browser.newContext({ viewport: { width: 640, height: 360 }, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  if (kind === 'webgl2') {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
+    });
+  }
+
+  try {
+    await page.goto(baseUrl + '/');
+    const availability = await page.evaluate(async want => {
+      if (want === 'webgpu') {
+        if (!navigator.gpu) return { ok: false, reason: 'navigator.gpu unavailable' };
+        try {
+          const adapter = await navigator.gpu.requestAdapter();
+          if (!adapter) return { ok: false, reason: 'WebGPU adapter unavailable' };
+          const device = await adapter.requestDevice();
+          if (!device) return { ok: false, reason: 'WebGPU device unavailable' };
+          device.destroy();
+          return { ok: true, info: adapter.info?.vendor || 'webgpu' };
+        } catch (err) {
+          return { ok: false, reason: `WebGPU unavailable: ${err.message}` };
+        }
+      }
+      const c = document.createElement('canvas');
+      const gl = c.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false });
+      if (!gl) return { ok: false, reason: 'WebGL2 context unavailable' };
+      const highp = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
+      if (!highp || highp.precision < 23) return { ok: false, reason: 'WebGL2 highp float unsupported' };
+      if (!gl.getExtension('EXT_color_buffer_float')) return { ok: false, reason: 'WebGL2 EXT_color_buffer_float unsupported' };
+      return { ok: true, info: gl.getParameter(gl.RENDERER) || 'webgl2' };
+    }, kind);
+
+    if (!availability.ok) {
+      t.skip(`${kind}: ${availability.reason}`);
+      return;
+    }
+
+    // 1. Verify the real viewer settles on this GPU backend at deep zoom (1e8x and 1e96x)
+    const expectedLabel = kind === 'webgpu' ? 'WebGPU' : 'WebGL2';
+    await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), { timeout: 20000 });
+    for (const locName of ['Burning Ship bow', 'Seahorse extreme depth']) {
+      const state = await page.evaluate(async name => {
+        const loc = window.FractalViewer.DEEP_LOCATIONS.find(l => l.name === name);
+        const spec = window.FractalViewer.FRACTALS.find(f => f.id === loc.id);
+        const parse = s => {
+          const neg = s[0] === '-';
+          const [i, f = ''] = s.replace('-', '').split('.');
+          const v = (BigInt(i + f) * (1n << 448n)) / 10n ** BigInt(f.length);
+          return neg ? -v : v;
+        };
+        const fx = parse(loc.x);
+        const fy = parse(loc.y);
+        window.FractalViewer.setView({
+          id: loc.id,
+          fx,
+          fy,
+          cx: Number(fx) / 2 ** 448,
+          cy: Number(fy) / 2 ** 448,
+          zoom: loc.zoom,
+          span: spec.span / loc.zoom,
+        });
+        const deadline = performance.now() + 25000;
+        while (!window.FractalViewer.settled()) {
+          if (performance.now() > deadline) throw new Error(`Timed out settling ${name}`);
+          await new Promise(requestAnimationFrame);
+        }
+        const c = document.querySelector('#field');
+        const d = c.getContext('2d').getImageData(0, 0, Math.min(c.width, 128), Math.min(c.height, 128)).data;
+        const tones = new Set();
+        for (let i = 0; i < d.length; i += 4) tones.add(d[i]);
+        return { ...window.FractalViewer.getState(), tones: tones.size };
+      }, locName);
+      assert.equal(state.backend, expectedLabel, `${locName} fell back to ${state.backend} instead of ${expectedLabel}`);
+      assert.ok(state.tones > 15, `${locName} rendered flat image (${state.tones} tones) on ${expectedLabel}`);
+    }
+
+    // 2. Verify all 66 truth.json scenes (1x to 1e100x), excluding precision-unconverged samples
+    const probePage = await context.newPage();
+    probePage.on('pageerror', e => errors.push(e.message));
+    if (kind === 'webgl2') {
+      await probePage.addInitScript(() => {
+        Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
+      });
+    }
+    try {
+      await probePage.route('**/*', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+      await probePage.goto('https://local.test/');
+      await probePage.evaluate(body => {
+        const s = document.createElement('script');
+        s.textContent = body;
+        document.head.append(s);
+      }, buildPatchedGPUProbeSource());
+      await probePage.evaluate(
+        () =>
+          new Promise(done => {
+            KX.fieldGPU.start(done);
+            if (!KX.fieldGPU.pending()) done();
+          })
+      );
+      const rows = await probePage.evaluate(
+        async scenes => {
+          const read = document.createElement('canvas');
+          read.width = read.height = 16;
+          const ctx = read.getContext('2d', { willReadFrequently: true });
+          const palette = Array(5).fill([0, 0, 0]);
+          const all = [];
+          for (const s of scenes) {
+            const job = { ...s, w: 16, h: 16, fx: BigInt(s.fx), fy: BigInt(s.fy) };
+            if (s.zoom <= 1e5) {
+              delete job.fx;
+              delete job.fy;
+            }
+            await KX.fieldGPU.prepare(s.id);
+            await new Promise(done => KX.fieldGPU.after(done));
+            if (!KX.fieldGPU.canRender(job)) {
+              all.push(null);
+              continue;
+            }
+            probeData.set(s.points.flat().map(v => v * 16), 68);
+            const out = KX.fieldGPU.render(job, palette);
+            if (!out) {
+              all.push(null);
+              continue;
+            }
+            ctx.drawImage(out, 0, 0);
+            const d = ctx.getImageData(0, 0, 16, 16).data;
+            const counts = [];
+            for (let i = 0; i < 256; i++) {
+              const v = d[i * 4] * 65536 + d[i * 4 + 1] * 256 + d[i * 4 + 2];
+              counts.push(v ? v / 256 - 4 : -9);
+            }
+            all.push(counts);
+          }
+          return all;
+        },
+        truthScenes.map(s => ({
+          id: s.id,
+          zoom: s.zoom,
+          span: s.span,
+          points: s.points,
+          cx: Number(parseDecimal448(s.x)) / S448_NUM,
+          cy: Number(parseDecimal448(s.y)) / S448_NUM,
+          fx: String(parseDecimal448(s.x)),
+          fy: String(parseDecimal448(s.y)),
+        }))
+      );
+
+      let firm = 0;
+      let firmAll = 0;
+      let convAll = 0;
+      let convOk = 0;
+      const failures = [];
+      rows.forEach((got, i) => {
+        const s = truthScenes[i];
+        const label = `${s.id} ${s.name} ${s.zoom.toExponential(1)}`;
+        if (!got) {
+          failures.push(`${label}: not rendered on ${kind}`);
+          return;
+        }
+        let held = 0;
+        let stable = 0;
+        got.forEach((v, k) => {
+          if (s.converged && s.converged[k] !== '1') return;
+          convAll++;
+          const exp = s.counts[k];
+          const right = exp < 0 ? v === -9 : v !== -9 && Math.abs(v - exp) < 0.05;
+          if (right) convOk++;
+          if (s.stable[k] === '1') {
+            stable++;
+            if (right) held++;
+          }
+        });
+        firm += held;
+        firmAll += stable;
+        if (!stable || held !== stable) {
+          failures.push(`${label}: ${held}/${stable} (${((100 * held) / stable).toFixed(2)}%)`);
+        }
+      });
+
+      t.diagnostic(
+        `${kind} (${availability.info}): ${rows.filter(Boolean).length}/${truthScenes.length} scenes, ` +
+          `${firm}/${firmAll} stable (${((100 * firm) / firmAll).toFixed(2)}%), ` +
+          `${convOk}/${convAll} converged`
+      );
+      assert.deepEqual(failures, [], `${kind} truth.json failures:\n${failures.join('\n')}`);
+    } finally {
+      await probePage.close();
+    }
+    assert.deepEqual(errors, [], `${kind} page errors: ${errors.join('; ')}`);
+  } finally {
+    await context.close();
+  }
+}
+
+test('WebGPU backend renders deep perturbation (1x to 1e100x) and passes all 66 truth.json scenes', async t => {
+  await runGPUBackendTest(t, 'webgpu');
+});
+
+test('WebGL2 backend renders deep perturbation (1x to 1e100x) and passes all 66 truth.json scenes', async t => {
+  await runGPUBackendTest(t, 'webgl2');
+});
+
+test('GPU review regressions: Fern switch without prepare loop, failed WebGL allocation recovers on CPU', async () => {
+  // 1. Clicking Next twice onto CPU-only Barnsley Fern must not spin prepare()
+  {
+    const context = await browser.newContext({ viewport: { width: 640, height: 360 }, reducedMotion: 'reduce' });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    try {
+      await page.goto(baseUrl + '/');
+      await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), { timeout: 20000 });
+      const calls = await page.evaluate(async () => {
+        let count = 0;
+        if (window.KX?.fieldGPU?.prepare) {
+          const orig = KX.fieldGPU.prepare.bind(KX.fieldGPU);
+          KX.fieldGPU.prepare = id => {
+            count++;
+            if (count > 40) throw new Error('prepare loop');
+            return orig(id);
+          };
+        }
+        window.FractalViewer.select('mandelbrot');
+        window.FractalViewer.select('fern');
+        const deadline = performance.now() + 15000;
+        while (!window.FractalViewer.settled() || window.FractalViewer.getState().fractal.id !== 'fern') {
+          if (performance.now() > deadline) throw new Error('Fern did not settle');
+          await new Promise(requestAnimationFrame);
+        }
+        return count;
+      });
+      assert.ok(calls < 10, `too many prepare() calls switching to Fern: ${calls}`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+
+  // 2. Failed WebGL RG32F allocation must trigger CPU redraw instead of presenting a dark frame
+  {
+    const context = await browser.newContext({ viewport: { width: 320, height: 180 }, reducedMotion: 'reduce' });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
+      const orig = WebGL2RenderingContext.prototype.texImage2D;
+      WebGL2RenderingContext.prototype.texImage2D = function (target, level, internalformat, width, ...rest) {
+        if (internalformat === this.RG32F) return orig.call(this, target, level, internalformat, -1, ...rest);
+        return orig.call(this, target, level, internalformat, width, ...rest);
+      };
+    });
+    try {
+      await page.goto(baseUrl + '/');
+      await page.waitForFunction(
+        () => window.FractalViewer && window.FractalViewer.settled() && !window.FractalViewer.getState().backend.includes('WebGL'),
+        { timeout: 20000 }
+      );
+      const bright = await page.evaluate(() => {
+        const c = document.querySelector('#field');
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] > 60) n++;
+        return n;
+      });
+      assert.ok(bright > 5000, `failed WebGL allocation did not recover visible CPU pixels: bright=${bright}`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  }
+});

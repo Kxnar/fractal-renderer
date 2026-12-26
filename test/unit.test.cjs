@@ -679,3 +679,90 @@ test('view links round-trip shallow doubles and 448-bit deep coordinates bit-for
     assert.equal(codec.decodeViewHash(bad), null, `expected null for ${bad}`);
   }
 });
+
+test('GPU fieldPlan bounds interior prefixes, resets survey/skips on reanchor, and matches opening surveys', () => {
+  const gpuSrc = fs.readFileSync(path.join(ROOT, 'engine-gpu.js'), 'utf8');
+  const fieldPlan = Function(gpuSrc.split('window.KX')[0] + ';return fieldPlan')();
+
+  // 1. Bounded interior prefix (prevents unbounded orbit growth on centered Tricorn / Mandelbrot / Burning Ship)
+  for (const kind of [2, 3, 4]) {
+    const p = fieldPlan(kind);
+    const R = 1e-12;
+    p.anchor(-(1n << 445n), 1n << 444n);
+    const grow = p.ref.grow;
+    p.ref.grow = n => {
+      assert.ok(n < 51000, `unbounded orbit growth for kind=${kind}: ${n}`);
+      grow(n);
+    };
+    const s = p.prefix(R);
+    assert.ok(s.n < 1000, `prefix did not detect cycle for kind=${kind}: ${s.n}`);
+    assert.ok(p.trace(s, R / 2, 0, 50000) < 0);
+  }
+
+  // 2. Re-anchoring at the same scale invalidates the skip table and resets the survey cursor
+  const plan = fieldPlan(2);
+  for (const x of [1n, 2n]) {
+    plan.anchor(-x * (1n << 446n), 1n << 443n);
+    plan.zero.grow(1000);
+    assert.ok(plan.skips(1e-12), 'new orbit must rebuild skip table at same zoom/version');
+    assert.ok(!plan.skips(1e-12));
+    const s = plan.prefix(1e-12);
+    assert.ok(plan.survey(s, 640, 360, 1e-15, 0, 0, Infinity).complete);
+    assert.ok(plan.survey(s, 640, 360, 1e-15, 0, 0, Infinity).work > 0);
+  }
+
+  // 3. Burning Ship real-axis two-sided prefix matches direct 448-bit iteration through 1e-100
+  for (const span of [1e-12, 1e-30, 1e-50, 1e-96, 1e-100]) {
+    const ship = fieldPlan(3);
+    ship.anchor(-2n << 448n, 0n);
+    const s = ship.prefix(span);
+    assert.ok(s.n > 1, `Burning Ship axis prefix did not advance at span=${span}`);
+    ship.zero.grow(1000);
+    ship.skips(span);
+    for (let i = -4; i <= 4; i++) {
+      for (let j = -4; j <= 4; j++) {
+        const dx = (i * span) / 8;
+        const dy = (j * span) / 8;
+        const cr = ship.fx + BigInt(dx * S448);
+        const ci = BigInt(dy * S448);
+        let x = 0n;
+        let y = 0n;
+        let expected = -1;
+        for (let n = 1; n < 512; n++) {
+          const p = x * y;
+          [x, y] = [((x * x - y * y) >> 448n) + cr, ((p < 0n ? -p : p) >> 447n) + ci];
+          const r = Number(x * x + y * y) / S448 / S448;
+          if (r >= 256) {
+            expected = n + 1 - Math.log2(0.5 * Math.log(r));
+            break;
+          }
+        }
+        const actual = ship.trace(s, dx, dy, 512);
+        if (expected < 0) assert.ok(actual < 0);
+        else assert.ok(Math.abs(actual - expected) < 0.05);
+      }
+    }
+  }
+
+  // 4. Cached opening surveys match direct fixed-point deepEvaluator across all 25 plate/aspect pairs
+  const lookup = Function('window', 'KX', gpuSrc.replace('if(KX.gpuWarm)start();', 'return openingSurvey;') + ';return KX.fieldGPU')({}, {});
+  for (const s of truth.filter(sc => sc.name === 'opening' && sc.zoom === 1)) {
+    const kind = ['dendrite', 'julia', 'mandelbrot', 'burning-ship', 'tricorn'].indexOf(s.id);
+    for (const [w, h] of [[16, 9], [16, 10], [4, 3], [3, 2], [9, 16]]) {
+      const job = { ...s, w, h, cx: +s.x, cy: +s.y };
+      const unit = s.span / Math.min(w, h);
+      const at = jsEngine.deepEvaluator([1, 2, 0, 3, 4][kind], parseDecimal448(s.x), parseDecimal448(s.y), shadeRef.MAX_LIMIT, (Math.hypot(w, h) * unit) / 2);
+      const counts = [];
+      for (let y = 0; y < 18; y++) {
+        for (let x = 0; x < 32; x++) {
+          counts.push(at((((x + 0.5) * w) / 32 - w / 2) * unit, (((y + 0.5) * h) / 18 - h / 2) * unit));
+        }
+      }
+      const limit = shadeRef.iterationLimit(counts);
+      const work = Math.ceil(counts.reduce((a, b) => a + (b < 0 ? limit : Math.min(limit, b)), 0) / counts.length);
+      assert.deepEqual(lookup(kind, job), { limit, work, complete: true });
+      assert.equal(lookup(kind, { ...job, cx: job.cx + unit }), undefined);
+      assert.equal(lookup(kind, { ...job, w: w + 0.01 }), undefined);
+    }
+  }
+});

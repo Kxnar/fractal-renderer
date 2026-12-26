@@ -1,141 +1,92 @@
 # How Deep Zoom Works in This Renderer
 
-Standard 64-bit floating-point numbers stop resolving distinct pixels around `10^15×` magnification. This renderer zooms to `10^100×` in the browser by combining a single high-precision reference orbit per worker with double-precision perturbation arithmetic, rebasing, a linear prefix skip, and interleaved WebAssembly SIMD128 worker strips.
+Standard 64-bit floating-point numbers stop resolving distinct pixels around `10^15×` magnification, and 32-bit GPU floats run out near `512×`. This renderer zooms nine fractals to `10^100×` across both GPU and CPU by combining a high-precision 448-fractional-bit reference orbit with perturbation arithmetic, rebasing, series/Jacobian prefixes, bilinear skip tables, an adaptive probe-based iteration limit, and band-limited shading.
 
 ---
 
-## 1. Why doubles run out near `10^15×`
+## 1. Why direct floating point runs out
 
-An IEEE-754 `float64` (`Number` in JavaScript) stores 53 bits of significand. Near `|c| = 1`, the gap between two adjacent representable numbers (one ULP) is:
+An IEEE-754 `float64` (`Number` in JavaScript) stores 53 bits of significand; near `|c| = 1`, one ULP is `2^-52 ≈ 2.22 × 10^-16`. On a 1000-pixel screen near `c = -0.744 + 0.132i`, adjacent pixels fall below half a ULP around span `10^-13` and collapse into flat blocks.
 
-```
-2^-52 ≈ 2.22 × 10^-16
-```
-
-Suppose you view a Mandelbrot region centred near `c = -0.744 + 0.132i` on a 1000-pixel-wide screen:
-
-- At span `10^-10` (`zoom ≈ 5 × 10^7` from Seahorse Valley's initial `0.005` span), adjacent pixels are `10^-13` apart — about 450 ULPs. Everything is sharp.
-- At span `10^-13`, adjacent pixels are `10^-16` apart — **less than half a ULP**. Neighbouring pixels round to the exact same `float64`, producing flat rectangular blocks.
-
-The same limit hits much earlier on the GPU in `float32` (24 bits of significand, ULP near `1` is `2^-23 ≈ 1.19 × 10^-7`). On a 1000-pixel screen, `float32` starts losing sub-pixel precision around span `10^-4`. That is why the current `engine-gpu.js` stops rendering once `zoom > 512` or once the pixel step falls below `8` float32 ULPs (`max(1, |cx|, |cy|) × 2^-20`). Even below that ceiling, direct `float32` iteration accumulates rounding error across iterations, so the shallow GPU path is a visual approximation rather than a bit-exact match to the 640-bit oracle on sensitive boundary pixels.
+On the GPU, `float32` has 24 bits of significand (`2^-23 ≈ 1.19 × 10^-7`), so direct `float32` loses pixel precision near `512×`. Even for shallow views, direct `float32` accumulation (such as the shallow GPU Newton pass) is a visual approximation rather than a bit-exact match to direct high-precision arithmetic on sensitive boundary pixels.
 
 ---
 
 ## 2. Fixed-point reference orbit
 
-Once the viewer passes `100,000×` (or `12×` for the geometry fractals), it stores the camera centre `(fx, fy)` in fixed-point with **448 fractional bits**:
+Deep cameras store the viewport centre `(fx, fy)` in fixed-point with **448 fractional bits** (`448 × log10(2) ≈ 134.86` decimal digits):
 
-- In JavaScript (`engine.js`, `viewer.js`): signed `BigInt` scaled by `2^448`.
-- In WebAssembly (`kernels/kernels.c`, `compute_deep_orbit`): signed 512-bit two's-complement integers stored as sixteen 32-bit limbs (`16 × 32 = 512` bits: 64 integer/sign bits and 448 fractional bits).
+- In JavaScript (`engine.js`, `engine-gpu.js`, `viewer.js`): signed `BigInt` scaled by `2^448`.
+- In WebAssembly (`kernels/fp512.h`, `compute_deep_orbit`): signed 512-bit two's-complement integers stored as sixteen 32-bit limbs (64 integer/sign bits and 448 fractional bits).
 
-How much coordinate resolution does 448 fractional bits give?
+At `10^100×` in Seahorse Valley (initial span `0.005`, 1000 px wide), pixel spacing is `~5 × 10^-106`, requiring ~350 fractional bits and leaving ~98 spare fractional bits below pixel spacing. That prevents adjacent camera coordinates from colliding at `10^100×`, though coordinate precision alone does not bound chaotic roundoff growth across arbitrarily long orbits.
 
-```
-448 × log10(2) ≈ 134.86 decimal digits
-```
-
-At maximum zoom (`10^100×`) in Seahorse Valley (initial span `0.005`, 1000 px wide), the pixel spacing is roughly `5 × 10^-106`, which requires about `350` fractional bits (`-log2(5e-106) ≈ 349.8`), leaving roughly **98 spare fractional bits** below the pixel spacing. That headroom prevents adjacent camera coordinates from colliding at `10^100×`, though fixed-point precision alone cannot bound chaotic roundoff growth across arbitrarily long orbits.
-
-Each CPU worker computes a high-precision reference orbit `Z_0, Z_1, …, Z_N` at the centre of the viewport (plus a second zero orbit for Julia and Dendrite sets) and converts those points to `Float64Array` pairs. Every pixel in the worker's strips then uses `float64` arithmetic relative to that reference orbit.
+The engine computes one high-precision reference orbit `Z_0, Z_1, …, Z_N` at the viewport anchor (plus a second critical orbit starting at `0` for Julia and Dendrite sets), then evaluates every pixel relative to that reference.
 
 ---
 
-## 3. Perturbation
+## 3. Perturbation, rebasing, and cancellation retries
 
-Write a pixel's coordinate as `c = C + δc`, where `C` is the fixed-point camera centre and `δc` is the pixel's small offset from the centre (computed directly in `float64` as `(x - w/2) * unit`). Write the pixel's orbit as `z_n = Z_n + δz_n`.
-
-For the Mandelbrot recurrence `z_{n+1} = z_n^2 + c`, subtract the reference recurrence `Z_{n+1} = Z_n^2 + C`:
+Writing `c = C + δc` and `z_n = Z_n + δz_n` for `z_{n+1} = z_n^2 + c` subtracts out the large anchor terms:
 
 ```
-δz_{n+1} = (Z_n + δz_n)^2 + (C + δc) − (Z_n^2 + C)
-         = 2 Z_n δz_n + δz_n^2 + δc
-         = (2 Z_n + δz_n) δz_n + δc
+δz_{n+1} = (2 Z_n + δz_n) δz_n + δc
 ```
 
-A small worked example:
+A worked example: if `Z_1 = 0.25` and `δc = 10^-40`, direct `float64` rounds `C + δc` back to `C`, whereas perturbation gives `δz_1 = 10^-40` and `δz_2 = (2(0.25) + 10^-40)(10^-40) + 10^-40 = 1.5 × 10^-40`. (A near-cancelling step such as `2(-0.5)·δc + δc` still loses significance in finite floating point.)
 
-- Suppose `C = -0.744213…`, `Z_1 = 0.25`, and `δc = 10^-40`.
-- In direct `float64`, `C + δc` rounds back to `C` because `10^-40` is 24 orders of magnitude below `float64` ULP near `0.74`.
-- In perturbation, `δz_0 = 0`, `δz_1 = 10^-40`, and `δz_2 = (2(0.25) + 10^-40)(10^-40) + 10^-40 = 1.5 × 10^-40` (with the `10^-80` quadratic term negligible next to `10^-40`, whereas a near-cancelling step like `2(-0.5)·δc + δc` still loses significance in `float64`). Because `float64` has an 11-bit exponent reaching down to `~2.2 × 10^-308`, `δz_n` retains its 53-bit significand at `10^-100` whenever the linear term does not cancel.
+For folded maps (`tricorn` conjugates `2xy → -2xy`; `burning-ship` folds `2xy → |2xy|`), `engine.js`, `engine-gpu.js`, and `kernels/perturbation.h` expand `d = 2(uy + vx + xy)` and fold relative to the sign of `p = 2uv` so small perturbations survive without catastrophic cancellation.
 
-For Julia and Dendrite sets, `c` is fixed (`δc = 0`) and the pixel starts at `δz_0 = δp`.
-
-For folded maps (`tricorn` conjugates `2xy → -2xy`; `burning-ship` folds `2xy → |2xy|`), subtracting `|2uv|` from `|2(u+x)(v+y)|` naively would cancel when `|x|, |y| ≪ |u|, |v|`. Instead, `engine.js` and `kernels/kernels.c` expand `d = 2(uy + vx + xy)` and fold relative to the sign of `p = 2uv`:
-
-- If `p ≥ 0`: the delta is `d` when `p + d ≥ 0`, and `-2p - d` when the pixel crosses the fold (`p + d < 0`).
-- If `p < 0`: the delta is `-d` when `p + d ≤ 0`, and `2p + d` when it crosses the fold.
+Whenever `|Z_m + δz|^2 < |δz|^2` or `m` reaches the end of the reference orbit, the pixel **rebases** to the critical orbit (`δz ← Z_m + δz`, `m ← 0`). On the CPU path, severe near-axis cancellations or norm collapses (`|z|^2 < 10^-20 |δz|^2`) are retried directly from the 448-bit camera coordinate plus pixel displacement (and exact real-axis exterior tips `−3 ≤ c < −2` use a local positive delta around `−2`) so analytical interiors like `[−2, 1/4]` do not falsely escape.
 
 ---
 
-## 4. Rebasing
+## 4. Series prefixes, return maps, and GPU float32 exponent scaling
 
-Perturbation loses accuracy whenever `Z_m + δz` becomes much smaller than `δz` itself — for example, when the reference orbit passes near `0` or when the reference escapes before the pixel does. Subtracting two nearly equal large numbers leaves only rounding noise (the classic perturbation "glitch").
+To skip hundreds of shared initial steps safely across a deep viewport of radius `R`:
 
-After each step `m → m + 1`, the evaluator computes the full pixel position `u = Z_m.re + δz.re`, `v = Z_m.im + δz.im`, and its squared magnitude `r = u^2 + v^2`:
-
-1. If `r ≥ 256`, the pixel has escaped; return the smooth escape count `n + 1 − log2(0.5 · ln(r))`.
-2. Otherwise, if `r < |δz|^2` or `m === ref.last`, **rebase**: set `δz ← (u, v)` and reset `m ← 0` against the orbit of `0`.
-
-A small worked example:
-
-- Suppose `Z_m = 0.001 + 0i` and `δz = -0.0009 + 0i`.
-- The true pixel iterate is `z = Z_m + δz = 0.0001 + 0i`, so `|z|^2 = 10^-8`, while `|δz|^2 = 8.1 × 10^-7`.
-- Because `|z|^2 < |δz|^2`, the evaluator sets `δz = 0.0001 + 0i` and `m = 0`. Since `Z_0 = 0`, `z = Z_0 + δz` resets the reference index to the critical orbit.
-
-For Mandelbrot, Burning Ship, and Tricorn, the reference orbit already starts at `Z_0 = 0`, so rebasing reuses the same orbit array. For Julia and Dendrite, the centre orbit starts at `Z_0 = (fx, fy) ≠ 0`, so the engine precomputes a second orbit starting at `0` specifically as the rebase target.
+- **GPU (`engine-gpu.js`)**: builds a 12-term complex series prefix (or a 2×2 Jacobian with one-sided vertical derivatives across the real axis for Burning Ship) plus a power-of-two bilinear skip table with validity radii, reused conservatively across up to eight octaves of zoom. Because `float32` underflows below `2^-126` (far above `10^-100`), GPU pixels carry an explicit integer exponent whenever `|δz| < 2^-40` (`creep` / `advx`) and switch back to plain `float32` once perturbations grow into normal range.
+- **CPU (`kernels/perturbation.h`)**: builds a bounded degree-6 complex series prefix and composes power-of-two linear return maps around repeated critical visits, cached per worker across strips of a frame. Local truncation bounds track the omitted nonlinear remainder, not floating-point roundoff along arbitrary chaotic orbits.
 
 ---
 
-## 5. Linear prefix
+## 5. Adaptive iteration limit and band-limited shading
 
-At deep zoom, `|δz_n|` stays tiny relative to `|Z_n|` for the first tens or hundreds of iterations. During that prefix, the quadratic term `δz_n^2` is negligible compared to `2 Z_n δz_n`, so the perturbation map is approximated by a first-order linear map across the viewport:
-
-- For Mandelbrot, Julia, and Dendrite: `δz_k ≈ A_k · δp`, where `A_k` is a single complex derivative updated by `A_{k+1} = 2 Z_k A_k + (1 or 0)`.
-- For Burning Ship and Tricorn: a real `2×2` Jacobian matrix handles the reflection/conjugation.
-
-Before rendering pixels, the engine advances `start` one step at a time while bounding the omitted nonlinear remainder over the viewport radius `R = hypot(w, h) · unit / 2`:
+A fixed `100 + 18·log2(zoom)` iteration cap truncates escaping orbits on dense deep regions (previously painting 12.48% of pixels falsely black on average across the 66 truth scenes). Both GPU and CPU now probe a `32×18` grid (with cached exact surveys for opening views at common aspect ratios on GPU, and off-UI-thread worker surveys on CPU) and set:
 
 ```
-delta = |A| · R + error
-error_next = 2 |Z_k| · error + delta^2
+limit = clamp(ceil_sqrt2(max(200, 4 * p99_escaped)), 200, 50000)
 ```
 
-(This tracks truncation error of the nonlinear term, not floating-point roundoff.) The prefix stops immediately before any of these guard conditions could fail:
+with hysteresis so neighbouring frames keep stable contrast.
 
-- `|Z_k| + delta ≥ 16` (a pixel in the viewport could escape during the skipped prefix),
-- `delta > |Z_k| · 10^-16` (the perturbation is no longer tiny compared to `|Z_k|`),
-- `error_next > 10^-11 · |A_next| · R` (accumulated nonlinear remainder approaches tolerance),
-- for Burning Ship, `delta ≥ min(|u|, |v|)` (any pixel in the viewport could cross a fold axis, where a single derivative no longer applies).
+To eliminate single-sample aliasing where escape counts vary rapidly across adjacent pixels, both the GPU shading pass (`engine-gpu.js`) and CPU WASM shading pass (`kernels/shading.h`) implement the shared contract in `test/shade-reference.cjs`: computing local count slope from 4-connected neighbours and fading each colour cosine harmonic by `exp(-slope * freq)` alongside smooth density darkening.
 
 ---
 
-## 6. Worker strips and deterministic grain
+## 6. Worker pool and GPU fallback
 
-When rendering on CPU workers, the viewer avoids `SharedArrayBuffer` (which requires COOP/COEP headers and does not work from `file://`). Instead, `viewer.js` splits the frame into narrow horizontal strips (`6` rows high for deep zoom, `8` rows for shallow) and assigns them round-robin across up to `min(8, hardwareConcurrency / 2)` Web Workers.
-
-Why interleaved narrow strips instead of one contiguous block per worker?
-
-- Interior pixels (which hit the maximum iteration cap) cluster near the middle of the viewport. With contiguous blocks, one worker gets the heavy centre while edge workers finish in milliseconds and sit idle.
-- Interleaving 6-row strips distributes interior and exterior rows evenly across every worker in a single `postMessage` round trip, while reusing transferred `ArrayBuffer`s from a small pool to avoid reallocations.
-
-To make striped output match serial raster rendering **byte-for-byte**, each pixel's background grain uses a 32-bit Xorshift generator (`x ^= x << 13; x ^= x >>> 17; x ^= x << 5`). Because Xorshift32 is a linear operator over `GF(2)^32`, advancing the state by `k` pixels is a matrix-vector product computable in `O(log k)` via precomputed powers of two (`advanceSeed` in `viewer.js`). Each strip receives the exact seed that a serial scan would have reached at that row.
+- **GPU path (`engine-gpu.js` + `viewer.js`)**: prefers WebGPU compute (`@workgroup_size(64)`, writing smooth counts to an `rg32float` texture followed by a fragment shading pass) and falls back to WebGL2 fragment passes from the same translated shader source. Settled frames refine in bounded bands; motion frames adapt scale to hold 60 fps. Allocation, upload, framebuffer, fence, and device-loss faults reject the frame and fall back cleanly to CPU; hiding the tab or closing cancels GPU work and releases textures.
+- **CPU path (`viewer.js` + `engine.js` + `kernels/`)**: runs without `SharedArrayBuffer` (working from static hosts and `file://`). Large frames survey on the primary worker and distribute interleaved horizontal strips dynamically across up to `min(8, hardwareConcurrency / 2)` WASM SIMD128 workers, reusing transferred `ArrayBuffer`s. Plain JS workers act as the final fallback (and run automatically on `file://` without triggering a failed WASM fetch).
 
 ---
 
-## 7. Oracle and test coverage
+## 7. Oracle and verification
 
-The reference truth corpus (`test/truth.json`) is generated independently of the renderer by `test/make-truth.cjs`:
+The ground-truth corpus (`test/truth.json`) is generated independently of the renderer by `test/make-truth.cjs`:
 
 ```bash
 node test/make-truth.cjs
 ```
 
-`test/make-truth.cjs` evaluates 66 scenes (256 jittered points per scene = 16,896 samples) using direct 640-bit fixed-point BigInt iteration up to 20,000 steps with no perturbation, no skipping, and no floating point until the bailout test. Each sample carries a `stable` flag (`1` when nudging the point by `1/20` of a 1080p pixel axially changes the escape count by `< 0.05`).
+`test/make-truth.cjs` evaluates 66 scenes (256 jittered points each = 16,896 samples) via direct fixed-point BigInt iteration up to 20,000 steps at 640, 768, and 1,024 fractional bits, marking each sample's sub-pixel stability (`stable`) and cross-precision convergence (`converged`). Two samples in opening Burning Ship (scene 6, samples 152 and 153) disagree across precisions and are excluded from all totals (`16,894` converged samples, `12,511` stable samples).
 
-The test suites (`npm run test:unit` and `npm run test:browser`) verify:
+The test suites (`npm run test:unit`, `npm run test:browser`) verify:
 
-- **Kernel parity on listed scenes (`test/unit.test.cjs`)**: WASM SIMD128 kernels match the JS fallback byte-for-byte on the unit test scenes (`1×` to `10^100×`, odd dimensions, preview/full, and interleaved strip assembly).
-- **Fixed-point orbit parity (`test/unit.test.cjs`)**: `compute_deep_orbit` matches 448-bit JS `BigInt` iteration on the listed orbits.
-- **High-precision truth check (`test/unit.test.cjs`)**: Evaluates the 66 scenes in `test/truth.json` at strict `0.05` smooth-iteration tolerance on stable samples (currently 52/66 pass and 14 iteration-cap scenes are tracked explicitly until the adaptive limit is ported).
-- **View-link fidelity (`test/unit.test.cjs`)**: URL fragments round-trip shallow IEEE-754 doubles and 448-bit deep coordinates bit-for-bit across all nine fractals and curated presets.
-- **Browser invariants (`test/browser.test.cjs`)**: Clean startup across WebGPU, WebGL2, WASM workers, plain JS fallback, and `file://` (asserting zero page, console, and failed-request errors); zero black borders on zoom-out; monotonic exact scale across rapid zoom reversals; zero partial frames while touch-dragging on a phone viewport; `Shift+Arrow` panning and `Shift+Equal` (`+`) zooming; and responsive phone layout in dark and light themes.
+- **All backends against `test/truth.json`**: JS, scalar WASM, 8-lane SIMD WASM (`test/unit.test.cjs`), and WebGPU + WebGL2 (`test/browser.test.cjs`, skipping only if a GPU API is unavailable in CI) must match all `12,511 / 12,511` stable samples across all 66 scenes within `0.05` smooth iterations.
+- **Fixed-point carry & orbit tests**: 512-bit carry regression (`-2 + 2^-80`), 385 reference orbits, and clang-compiled static helper fuzzing (`u480_sqr`, `u480_mul`, `fp512_add`, `add_displacement`).
+- **Newton basins**: direct 448-bit convergence checks from `10^4×` to `10^100×`, verifying poles and exhausted pixels remain untinted.
+- **Real-axis rebasing invariants**: exact `[−2, 1/4]` interior and `c = i` checks at `2^-36` and `2^-300` spacing plus sub-ULP off-axis controls.
+- **Rendered band-limited shading**: WASM `shade_counts_bl` verified within `1/255` of `test/shade-reference.cjs` across all five escape-time palettes.
+- **GPU planner & recovery**: bounded interior prefixes, same-scale reanchor resets, cached opening survey checks, Barnsley Fern switch without `prepare()` loops, and failed WebGL texture allocation recovering cleanly on CPU.
+- **Interactive invariants**: zero zoom-out black borders, monotonic zoom reversals, zero drag partial frames on phone viewports, `Shift+Arrow` pan, `Shift+Equal` (`+`) zoom, and zero page/console/fetch errors on `file://`.

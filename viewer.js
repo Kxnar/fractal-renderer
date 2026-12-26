@@ -261,6 +261,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4) ||
       (navigator.deviceMemory > 0 && navigator.deviceMemory <= 4);
 
+    const compatibleGPU = gpu =>
+      gpu &&
+      ['start', 'pending', 'canRender', 'prepare', 'busy', 'after', 'render', 'refine', 'cancel', 'release'].every(
+        key => typeof gpu[key] === 'function'
+      );
+    if (window.KX?.fieldGPU && !compatibleGPU(KX.fieldGPU)) KX.fieldGPU = null;
+
     let idx = 0;
     let view = null;
     let width = 0;
@@ -294,6 +301,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let lastFrameMs = null;
     let gpuTimingToken = 0;
     let gpuSyncState = null;
+    let gpuAgain = false;
+    let preparing = null;
+    let openingJob = null;
+    let fieldLost = false;
     let lastSyncedHash = '';
     const listeners = new Set();
 
@@ -717,9 +728,19 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       cachedInField = false;
     }
 
+    function gpuSize() {
+      const ratio = Math.min(lowEnd ? 2 : 3, devicePixelRatio, Math.sqrt((lowEnd ? 2400000 : 8400000) / (width * height)));
+      return { w: Math.max(1, Math.round(width * ratio)), h: Math.max(1, Math.round(height * ratio)) };
+    }
+
     function sizeField(previewBacking) {
-      const wPixels = previewBacking ? width : settledWidth;
-      const hPixels = previewBacking ? height : settledHeight;
+      let wPixels = previewBacking ? width : settledWidth;
+      let hPixels = previewBacking ? height : settledHeight;
+      if (cached?.gpu) ({ w: wPixels, h: hPixels } = gpuSize());
+      else if (!previewBacking && cached) {
+        wPixels = cached.w;
+        hPixels = cached.h;
+      }
       if (field.width !== wPixels || field.height !== hPixels) {
         field.width = wPixels;
         field.height = hPixels;
@@ -750,9 +771,25 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return projectionFor(image, job, view);
     }
 
+    function matchDensity(job, target) {
+      if ((job.id !== 'fern' && job.id !== 'sierpinski') || job.fx !== undefined || target.fx !== undefined) return;
+      const full = makeCPUJob(false, request);
+      const density = (zoom, w, h) => Math.min(zoom * 5, 8000000 / (w * h));
+      const ratio = density(target.zoom, full.w, full.h) / density(job.zoom, job.w, job.h);
+      const gain = (Math.sqrt(ratio) * target.span) / job.span;
+      if (gain < 1) {
+        ctx.save();
+        ctx.fillStyle = '#080d14';
+        ctx.globalAlpha = 1 - gain;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
+    }
+
     function project(image, job, target = view) {
       const { x, y, w, h } = projectionFor(image, job, target);
       ctx.drawImage(image, x, y, w, h);
+      matchDensity(job, target);
     }
 
     function covers(image, job) {
@@ -869,8 +906,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           return;
         }
         sizeField(previewBacking);
-        if (exact) ctx.drawImage(cache, 0, 0, width, height);
-        else project(image, job);
+        if (exact) {
+          ctx.drawImage(cache, 0, 0, width, height);
+          matchDensity(job, view);
+        } else {
+          project(image, job);
+        }
         lastDrawn = { job, previewBacking };
         setShown(view, request);
         return;
@@ -1180,76 +1221,106 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
     }
 
-    function drawGPU(preview) {
-      if (!window.KX || !KX.fieldGPU) return false;
-      const budget = preview ? gpuPreviewBudget : 2350000;
-      const ratio = Math.min(preview ? 1 : 2, devicePixelRatio, Math.sqrt(budget / (width * height)));
-      const job = {
-        ...view,
-        preview,
-        request,
-        w: Math.max(1, Math.round(width * ratio)),
-        h: Math.max(1, Math.round(height * ratio)),
-      };
-      if (KX.fieldGPU.canRender && !KX.fieldGPU.canRender(job)) return false;
-      const keep = preview && sharperThan(job) && covers(spare, sharp);
-      if (keep && KX.fieldGPU.canRender) {
-        if (cached && cached.id === job.id) rememberOverview(cachedInField ? field : cache, cached);
-        retainSharp(job);
-        sizeField(moving || preview);
-        project(spare, sharp);
-        lastDrawn = null;
-        setShown(view, request);
-        cached = job;
-        cachedInField = true;
-        return true;
-      }
-      const t0 = performance.now();
-      const source = KX.fieldGPU.render(job, fieldPalette(view.id));
-      if (!source) return false;
-      const submitDt = Math.max(0.1, performance.now() - t0);
+    function presentGPU(job, source, t0) {
       if (cached && cached.id === job.id) rememberOverview(cachedInField ? field : cache, cached);
       retainSharp(job);
-      sizeField(moving || preview);
-      if (keep) project(spare, sharp);
-      else ctx.drawImage(source, 0, 0, width, height);
-      if (preview && (submitDt > 12 || gpuPreviewBudget < 420000)) {
-        const target = Math.max(24000, Math.min(420000, job.w * job.h * Math.min(1.5, 10 / submitDt)));
-        gpuPreviewBudget = gpuPreviewBudget * 0.35 + target * 0.65;
-      }
-      if (!keep) rememberOverview(field, job);
-      lastDrawn = null;
-      setShown(view, request);
       cached = job;
       cachedInField = true;
+      sizeField(false);
+      ctx.drawImage(source, 0, 0, width, height);
+      rememberOverview(field, job);
+      lastDrawn = null;
+      setShown(view, job.request);
       lastBackend = detectGPUBackend(source);
       // Do not display command submission time as a GPU render time; measure to completion when supported.
       lastFrameMs = null;
       measureGPUCompletion(source, lastBackend, t0);
-      if (!preview) syncUrlHash();
+      if (!job.preview) {
+        syncUrlHash();
+        if (!moving) {
+          const next = FRACTALS.slice(idx + 1).find(f =>
+            ['mandelbrot', 'julia', 'burning-ship', 'tricorn'].includes(f.id)
+          );
+          if (next) KX.fieldGPU?.warm?.(next.id);
+        }
+      }
       notify();
+    }
+
+    function drawGPU(settle, opening) {
+      const gpu = window.KX?.fieldGPU;
+      if (!gpu) return false;
+      const job = { ...view, ...gpuSize(), request, gpu: true };
+      if (!gpu.canRender(job)) {
+        if (preparing?.id !== job.id) {
+          const ready = gpu.prepare?.(job.id);
+          if (ready) {
+            preparing = job;
+            ready.then(() => {
+              if (preparing === job) {
+                preparing = null;
+                onGPUReady();
+              }
+            });
+          }
+        }
+        return false;
+      }
+      preparing = null;
+      const palette = fieldPalette(view.id);
+      if (settle || opening) {
+        if (opening) {
+          clearTimeout(refineTimer);
+          openingJob = job;
+        }
+        gpuAgain = false;
+        const t0 = performance.now();
+        gpu.refine(
+          { ...job, preview: false },
+          palette,
+          source => {
+            if (openingJob === job) openingJob = null;
+            if (source && view && view.id === job.id && request === job.request && !viewDirty) {
+              presentGPU({ ...job, preview: false }, source, t0, true);
+            }
+          },
+          cached?.gpu && cached.request === request && !cached.preview,
+          opening
+        );
+        return true;
+      }
+      if (gpu.busy()) {
+        gpu.cancel?.();
+        gpuAgain = true;
+        gpu.after(() => {
+          if (!gpuAgain || !view) return;
+          gpuAgain = false;
+          viewDirty = true;
+          moveFrame ??= requestAnimationFrame(renderMove);
+        });
+        showCache();
+        return true;
+      }
+      gpuAgain = false;
+      const t0 = performance.now();
+      const source = gpu.render({ ...job, preview: true }, palette);
+      if (!source) return false;
+      presentGPU({ ...job, preview: true }, source, t0, false);
       return true;
     }
 
     function draw(preview = true, fullIfGPU = false) {
       clearTimeout(refineTimer);
+      if (fieldLost || document.hidden) return false;
       viewDirty = false;
       if (preview || fullIfGPU) request++;
-      if (fullIfGPU && drawGPU(false)) {
-        queued = null;
-        if (inFlight && (!inFlight.preview || inFlight.stage)) {
-          stopWorkers();
-          inFlight = null;
-        }
-        return true;
-      }
       if (preview && !stepZoom) {
         refineTimer = setTimeout(() => {
           moving = false;
           draw(false);
         }, 60);
       }
-      const accelerated = drawGPU(preview);
+      const accelerated = drawGPU(!preview, fullIfGPU && !moving);
       if (inFlight && (!inFlight.preview || inFlight.stage)) {
         stopWorkers();
         inFlight = queued = null;
@@ -1259,22 +1330,42 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         queued = null;
         return true;
       }
+      gpuAgain = false;
+      openingJob = null;
+      window.KX?.fieldGPU?.cancel?.(true);
       if (!worker && window.Worker) startWorker();
       if (inFlight) queued = { preview, request };
       else scheduleCPU(preview, request);
       return false;
     }
 
-    function onGPUReady() {
-      if (!view || (inFlight && !inFlight.preview)) return;
+    function onGPUReady(failed = false) {
+      if (fieldLost || document.hidden || !view) return;
+      if (failed) {
+        openingJob = preparing = null;
+        gpuAgain = false;
+        gpuBackendName = null;
+        if (cached?.gpu) {
+          cached = sharp = null;
+          cachedInField = false;
+          lastDrawn = null;
+          overviews.length = 0;
+        }
+      }
+      if (cached?.gpu && !cached.preview && cached.request === request) return;
       if (moving) {
-        draw(true);
+        viewDirty = true;
+        moveFrame ??= requestAnimationFrame(renderMove);
         return;
       }
       if (!cached || cached.preview || cached.request !== request) draw(true, true);
     }
 
     function resetCameraState() {
+      openingJob = null;
+      preparing = null;
+      gpuAgain = false;
+      window.KX?.fieldGPU?.cancel?.(true);
       cancelAnimationFrame(moveFrame);
       moveFrame = stepZoom = null;
       moving = false;
@@ -1289,7 +1380,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       earlyQueued = false;
       previewBudget = 36000;
       deepBudget = 8000;
-      gpuPreviewBudget = Math.min(420000, Math.max(120000, gpuPreviewBudget * 1.5));
       lastPreviewMs = 16;
       sharp = cached = null;
       cachedInField = false;
@@ -1701,6 +1791,38 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       e.preventDefault();
     });
     window.addEventListener('resize', resize);
+    field.addEventListener('contextlost', () => {
+      fieldLost = true;
+      request++;
+      openingJob = null;
+      window.KX?.fieldGPU?.cancel?.(true);
+    });
+    field.addEventListener('contextrestored', () => {
+      fieldLost = false;
+      if (!view) return;
+      cached = sharp = lastDrawn = shown = null;
+      cachedInField = false;
+      overviews.length = 0;
+      draw(true, true);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        clearTimeout(refineTimer);
+        cancelAnimationFrame(moveFrame);
+        moveFrame = null;
+        if (stepZoom && view) updateView(width / 2, height / 2, 0, 0, stepZoom.to);
+        stepZoom = openingJob = null;
+        moving = gpuAgain = false;
+        request++;
+        window.KX?.fieldGPU?.cancel?.(true);
+        stopWorkers();
+        inFlight = queued = null;
+      } else if (view) {
+        startWasm();
+        window.KX?.fieldGPU?.start?.(onGPUReady);
+        draw(true, true);
+      }
+    });
     window.addEventListener('hashchange', () => {
       if (location.hash === lastSyncedHash) return;
       const decoded = decodeViewHash(location.hash);
@@ -1721,7 +1843,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         backend: lastBackend,
         wasmReady: Boolean(wasmModule && renderField._w),
         frameMs: lastFrameMs,
-        settled: Boolean(cached && !cached.preview && cached.request === request && !inFlight),
+        settled: Boolean(cached && !cached.preview && cached.request === request && !inFlight && !openingJob),
         atMinZoom: Boolean(view && view.zoom <= MIN_ZOOM),
         atMaxZoom: Boolean(view && view.zoom >= MAX_ZOOM),
         renderSize: cached ? [cached.w, cached.h] : [0, 0],
@@ -1755,7 +1877,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       move,
       reset: () => select(idx),
       getState,
-      settled: () => Boolean(cached && !cached.preview && cached.request === request && !inFlight),
+      settled: () => Boolean(cached && !cached.preview && cached.request === request && !inFlight && !openingJob),
       onChange: fn => {
         listeners.add(fn);
         fn(getState());
