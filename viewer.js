@@ -335,7 +335,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     // --- WASM & worker pool ---
-    let workerSource = null;
+    let workerURL = null;
     let wasmModule = null;
     let wasmStarted = false;
 
@@ -395,6 +395,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       worker = null;
       batch = null;
       releaseHelpers();
+      if (workerURL) URL.revokeObjectURL(workerURL);
+      workerURL = null;
     }
     function workerError() {
       const retry = batch?.job;
@@ -465,9 +467,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     function createWorker() {
-      workerSource =
-        workerSource ||
-        fieldPalette.toString() +
+      if (!workerURL) {
+        const workerSource = fieldPalette.toString() +
           '\n' +
           iterationLimit.toString() +
           '\n' +
@@ -511,18 +512,16 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
             if(limit)lastV={id:data.id,cx:data.cx,cy:data.cy,fx:data.fx,fy:data.fy,span:data.span,limit};
             postMessage({job:data,result,ms:performance.now()-t0,limit},[result.buffer]);
           };`;
-      const url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
-      try {
-        const thread = new Worker(url);
-        thread.onmessage = receive;
-        thread.onerror = workerError;
-        if (wasmModule) {
-          try { thread.postMessage({ __wasm: wasmModule }); } catch {}
-        }
-        return thread;
-      } finally {
-        URL.revokeObjectURL(url);
+        // WebKit can still be fetching the script after the constructor returns.
+        workerURL = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
       }
+      const thread = new Worker(workerURL);
+      thread.onmessage = receive;
+      thread.onerror = workerError;
+      if (wasmModule) {
+        try { thread.postMessage({ __wasm: wasmModule }); } catch {}
+      }
+      return thread;
     }
 
     function startWorker() {
@@ -1334,10 +1333,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       preparing = null;
       const palette = fieldPalette(view.id);
       if (settle || opening) {
-        if (opening) {
-          clearTimeout(refineTimer);
-          openingJob = job;
-        }
+        // A new refinement cancels the previous one without calling its callback.
+        openingJob = opening ? job : null;
+        if (opening) clearTimeout(refineTimer);
         gpuAgain = false;
         const t0 = performance.now();
         const reusable = opening && !lowEnd && job.zoom === 1 && job.fx === undefined;

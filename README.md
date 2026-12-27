@@ -40,14 +40,17 @@ The viewer round-trips deep coordinates exactly. Orbit arithmetic can still lose
 
 JavaScript, scalar and SIMD WebAssembly, WebGPU and WebGL2 each matched **12,511 of 12,511 stable points** within 0.05 smooth iterations. Across all 16,894 converged points, WebGPU matched 15,556. The GPU is a visual approximation. [How perturbation works, what counts as stable and the full scores](docs/deep-zoom.md)
 
-The five escape-time maps can use WebGPU, WebGL2 or CPU workers. Deep Newton and the three geometric fractals use the CPU. Tests ran on Linux. Real iPhones, Mac Safari and Android devices have not been tested.
+The five escape-time maps can use WebGPU, WebGL2 or CPU workers. Deep Newton and the three geometric fractals use the CPU.
+
+On Linux, Chromium, Firefox and Playwright’s WebKit build passed desktop and touch checks. The iPhone 13 profile uses a 3× pixel ratio. Firefox emulates the viewport and touch input without mobile layout emulation. Firefox and WebKit used WebGL2, with separate checks for WASM and JavaScript fallback. Pinch and tab visibility changes were simulated. Real iPhones, Safari and Android devices remain untested.
 
 ## Reproduce
 
 ```sh
 npm ci
-npx playwright install chromium
+npx playwright install chromium firefox webkit
 npm test
+npm run test:smoke
 npm run bench
 ```
 
