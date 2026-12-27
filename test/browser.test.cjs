@@ -1156,6 +1156,50 @@ test('a shared dive waits for input, respects reduced motion and lands on the di
   }
 });
 
+test('CPU dives advance on the first click after switching routes or opening a shared link', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 320 }, reducedMotion: 'no-preference' });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'gpu', { value: undefined });
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      return type === 'webgl2' || type === 'webgpu' ? null : getContext.call(this, type, ...args);
+    };
+  });
+  const settled = () => page.waitForFunction(() => window.FractalViewer?.settled());
+  const state = () => page.evaluate(() => FractalViewer.getState());
+  async function checkSteps(key) {
+    await settled();
+    const { backend, dive } = await state();
+    assert.match(backend, /WASM|JS/);
+    assert.equal(dive.key, key);
+    assert.equal(dive.playing, false);
+    assert.equal(dive.depth, 0);
+    assert.equal(await page.textContent('#dive-play'), 'Next');
+    assert.equal(await page.textContent('#dive-reverse'), 'Back');
+    await page.click('#dive-play');
+    await settled();
+    const advanced = (await state()).dive;
+    assert.ok(advanced.depth > 0);
+    assert.equal(advanced.playing, false);
+    await page.click('#dive-reverse');
+    await settled();
+    assert.equal((await state()).dive.depth, 0);
+  }
+  try {
+    await page.goto(baseUrl + '/');
+    await settled();
+    await page.click('#btn-dive');
+    await settled();
+    await page.selectOption('#dive-target', 'spiral');
+    await checkSteps('spiral');
+    await page.goto('about:blank');
+    await page.goto(baseUrl + '/#dive=period-148');
+    await checkSteps('period-148');
+  } finally {
+    await page.close();
+  }
+});
+
 test('live dive pauses, reverses and yields the displayed camera to manual input', async t => {
   const page = await browser.newPage({ viewport: { width: 640, height: 400 } });
   const state = () => page.evaluate(() => FractalViewer.getState());

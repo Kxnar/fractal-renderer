@@ -369,6 +369,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const listeners = new Set();
 
     function notify() {
+      // Shared links and paused route changes never enter the playback loop.
+      // Pick their controls from the settled frame, not the startup thumbnail.
+      if (dive && settled()) {
+        dive.stills = reduced.matches || !cached.gpu;
+        if (dive.stills && dive.playing) stopDiveMotion();
+      }
       const state = getState();
       updateUI(state);
       for (const fn of listeners) {
@@ -1853,7 +1859,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const collapsed = collapsedPixels(view.cx, view.span, field.width, field.height);
       if (!collapsed) dive.firstLoss = null;
       else if (dive.firstLoss == null) dive.firstLoss = depth;
-      note.hidden = !collapsed || !stills && Math.abs(depth - dive.firstLoss) > 8;
+      // At most 3 depth units per second, so allow at least 5 seconds to read.
+      note.hidden = !collapsed || !stills && Math.abs(depth - dive.firstLoss) > 15;
     }
 
     function stopDiveMotion() {
@@ -1891,9 +1898,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     function openDive(route, autoplay) {
+      const stills = dive?.stills ?? reduced.matches;
       exitDive();
       setLocationsOpen(false);
-      dive = { route, depth: 0, direction: 1, stills: reduced.matches };
+      dive = { route, depth: 0, direction: 1, stills };
       diveButton.setAttribute('aria-expanded', 'true');
       diveButton.textContent = 'Exit';
       btnLink.title = 'Copy link to this dive';
