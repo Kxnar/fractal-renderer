@@ -21,18 +21,7 @@ let server;
 let baseUrl;
 let browser;
 
-function launchArgs() {
-  if (process.env.CHROME && !process.env.CI) {
-    return [
-      '--enable-unsafe-webgpu',
-      '--ignore-gpu-blocklist',
-      '--enable-features=Vulkan',
-      '--use-angle=vulkan',
-      '--enable-gpu',
-    ];
-  }
-  return [];
-}
+const { launchArgs, buildPatchedGPUProbeSource } = require('./gpu-probe.cjs');
 
 test.before(async () => {
   server = http.createServer((req, res) => {
@@ -572,34 +561,6 @@ function parseDecimal448(s) {
   return neg ? -v : v;
 }
 
-function buildPatchedGPUProbeSource() {
-  let source = fs.readFileSync(path.join(ROOT, 'engine-gpu.js'), 'utf8');
-  function patch(from, to) {
-    assert.ok(source.includes(from), `engine-gpu.js shader changed, cannot find: ${from}`);
-    source = source.replaceAll(from, to);
-  }
-  patch('SLOTS=17', 'SLOTS=17+128');
-  patch('const data=new Float32Array(4*SLOTS)', 'const data=window.probeData=new Float32Array(4*SLOTS)');
-  patch(
-    'fn place(pixel:vec2f)->vec2f{return (pixel-u[0].xy*0.5)*u[1].x+u[1].yz;}',
-    `fn place(pixel:vec2f)->vec2f{
-      var k:i32=i32(pixel.x)+i32(pixel.y)*16;
-      var o:vec2f=u[17+(k>>1u)].xy;
-      if((k&1)==1){o=u[17+(k>>1u)].zw;}
-      return o*u[1].x+u[1].yz;
-    }`
-  );
-  patch(
-    'if(c.x< -8.0){return paint(pixel,0.0,0.0,vec3f(0.0));}',
-    `var v:f32=0.0;
-      if(c.x> -8.0){v=floor((c.x+4.0+c.y)*256.0+0.5);}
-      var hi:f32=floor(v/65536.0);var mid:f32=floor((v-hi*65536.0)/256.0);
-      if(u[0].x>0.0){return vec3f(hi,mid,v-hi*65536.0-mid*256.0)/255.0;}`
-  );
-  patch('const cost=k=>known?steps*k*k/known:k>.5?Infinity:0;', 'const cost=k=>0;');
-  return source;
-}
-
 async function runGPUBackendTest(t, kind) {
   const context = await browser.newContext({ viewport: { width: 640, height: 360 }, reducedMotion: 'reduce' });
   const page = await context.newPage();
@@ -817,6 +778,24 @@ async function runGPUBackendTest(t, kind) {
       assert.equal(convAll, 16894);
       assert.equal(firmAll, 12511);
       assert.deepEqual(failures, [], `${kind} truth.json failures:\n${failures.join('\n')}`);
+      if (kind === 'webgpu') {
+        // A full survey with sparse double retries should recover a sizeable
+        // fraction of the misses in the five Mandelbrot descents.
+        const scenes = truthScenes.slice(41, 46);
+        const settled = await require('./sensitivity.cjs').gpu(browser, kind, scenes);
+        let matches = 0;
+        for (const [i, row] of settled.entries()) {
+          const s = scenes[i];
+          assert.ok(row.trials.length <= 32);
+          assert.ok(row.trials.reduce((sum, t) => sum + t[1], 0) <= 524288);
+          for (const [k, v] of row.counts.entries()) {
+            const ok = v >= 0 && Math.abs(v - s.counts[k]) < .05;
+            if (s.stable[k] === '1') assert.ok(ok);
+            if (ok) matches++;
+          }
+        }
+        assert.ok(matches >= 1100, `only ${matches}/1280 settled matches`);
+      }
     } finally {
       await probePage.close();
     }
@@ -974,7 +953,9 @@ test('WebGPU reuses only exact openings, releases textures and defers WASM until
       wrap(GPUDevice.prototype, 'createBuffer', (_, b) => {
         if (b.usage & GPUBufferUsage.MAP_READ) {
           buffers.add(b);
-          seen.copies++;
+          if (b.label === 'escape candidates') {
+            if (b.size !== 16384) throw Error('unexpected candidate buffer size');
+          } else seen.copies++;
         }
       });
       wrap(GPUBuffer.prototype, 'destroy', b => buffers.delete(b));
