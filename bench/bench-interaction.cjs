@@ -11,7 +11,7 @@
 //   detail       source texels per CSS pixel painted (1 = native at dpr 1) (p10, p50, iqr)
 //   exact        share of frames painted from a render matching the exact camera geometry (not a numerical proof)
 //   frameBackends per-frame backend breakdown during the 60-frame zoom gesture
-//   settle       last input to finished full-resolution frame, including the 60 ms debounce
+//   settle       last sampled callback to viewer settlement, including debounce
 
 const fs = require('node:fs');
 const { chromium } = require('playwright');

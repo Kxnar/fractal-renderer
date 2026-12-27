@@ -158,7 +158,7 @@ async function runWorkersBench({ rounds = 5, silent = false } = {}) {
         if (!silent) {
           const ratioStr = speedup === null ? 'n/a (<2 workers)' : `${speedup.toFixed(2)}x`;
           console.log(
-            `${id.padEnd(13)} ${zoom.toExponential(0).padEnd(6)} 1-worker ${serial.median.toFixed(1)}±${serial.iqr.toFixed(1)} ms  ` +
+            `${id.padEnd(13)} ${zoom.toExponential().padEnd(6)} 1-worker ${serial.median.toFixed(1)}±${serial.iqr.toFixed(1)} ms  ` +
               `${sceneWorkers}-workers ${pool.median.toFixed(1)}±${pool.iqr.toFixed(1)} ms  ${ratioStr}`
           );
         }

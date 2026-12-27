@@ -81,7 +81,7 @@ function runSingleBench({ rounds = 7, silent = false } = {}) {
       rows.push(row);
       if (!silent) {
         console.log(
-          `${id.padEnd(13)} ${zoom.toExponential(0).padEnd(6)} JS ${js.median.toFixed(2)}±${js.iqr.toFixed(2)} ms  ` +
+          `${id.padEnd(13)} ${zoom.toExponential().padEnd(6)} JS ${js.median.toFixed(2)}±${js.iqr.toFixed(2)} ms  ` +
             `WASM ${wasm.median.toFixed(2)}±${wasm.iqr.toFixed(2)} ms  ${speedup.toFixed(2)}x`
         );
       }

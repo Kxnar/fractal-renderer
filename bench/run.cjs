@@ -75,7 +75,7 @@ function formatMarkdown(data) {
   lines.push('|---|---:|---:|---:|---:|---:|---:|');
   for (const r of single.rows) {
     lines.push(
-      `| ${r.id} | ${r.zoom.toExponential(0)} | ${r.js.median.toFixed(2)} | ${r.js.iqr.toFixed(2)} | ${r.wasm.median.toFixed(2)} | ${r.wasm.iqr.toFixed(2)} | ${r.speedup.toFixed(2)}× |`
+      `| ${r.id} | ${r.zoom.toExponential()} | ${r.js.median.toFixed(2)} | ${r.js.iqr.toFixed(2)} | ${r.wasm.median.toFixed(2)} | ${r.wasm.iqr.toFixed(2)} | ${r.speedup.toFixed(2)}× |`
     );
   }
   lines.push('');
@@ -93,7 +93,7 @@ function formatMarkdown(data) {
   for (const r of workers.rows) {
     const ratio = r.speedup === null ? 'n/a' : `${r.speedup.toFixed(2)}×`;
     lines.push(
-      `| ${r.id} | ${r.zoom.toExponential(0)} | ${r.serial.median.toFixed(1)} | ${r.serial.iqr.toFixed(1)} | ${r.pool.median.toFixed(1)} | ${r.pool.iqr.toFixed(1)} | ${ratio} |`
+      `| ${r.id} | ${r.zoom.toExponential()} | ${r.serial.median.toFixed(1)} | ${r.serial.iqr.toFixed(1)} | ${r.pool.median.toFixed(1)} | ${r.pool.iqr.toFixed(1)} | ${ratio} |`
     );
   }
   lines.push('');
