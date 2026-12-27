@@ -280,6 +280,12 @@ test('512-bit fixed-point carry, squaring, and 385 reference orbits match BigInt
       assert.equal(f, Number(a) / S448);
     };
     checkPair(tip, tip);
+    for (let i = 0n; i < 512n; i++) {
+      const bit = 1n << i;
+      checkPair(-bit, bit - 1n);
+      checkPair(bit - 1n, mask);
+      if (i < 511n) checkPair(bit, random512());
+    }
     for (let i = 0n; i < 15n; i++) {
       for (let j = i + 1n; j <= 15n; j++) {
         const run = (1n << (32n * j)) - (1n << (32n * i));
@@ -436,7 +442,7 @@ test('all 66 truth.json scenes pass on JS, scalar WASM, and 8-lane SIMD WASM (ex
   let totalConverged = 0;
   let jsAllOk = 0;
   let wasmAllOk = 0;
-  let excluded = 0;
+  const excluded = [];
   const failures = [];
 
   for (let si = 0; si < truth.length; si++) {
@@ -466,7 +472,7 @@ test('all 66 truth.json scenes pass on JS, scalar WASM, and 8-lane SIMD WASM (ex
     let badSimd = 0;
     for (let k = 0; k < s.counts.length; k++) {
       if (s.converged[k] !== '1') {
-        excluded++;
+        excluded.push([si, k]);
         continue;
       }
       totalConverged++;
@@ -493,11 +499,14 @@ test('all 66 truth.json scenes pass on JS, scalar WASM, and 8-lane SIMD WASM (ex
   }
 
   t.diagnostic(
-    `truth.json (66/66 scenes, ${excluded} precision-unconverged excluded): ` +
+    `truth.json (66/66 scenes, ${excluded.length} precision-unconverged excluded): ` +
       `stable JS ${jsStableOk}/${totalStable}, WASM ${wasmStableOk}/${totalStable}, SIMD ${simdStableOk}/${totalStable}; ` +
       `all converged JS ${jsAllOk}/${totalConverged}, WASM ${wasmAllOk}/${totalConverged}`
   );
-  assert.equal(excluded, 2, 'expected exactly 2 unconverged samples (scene 6 samples 152 & 153)');
+  assert.equal(truth.length, 66);
+  assert.equal(totalStable, 12511);
+  assert.equal(totalConverged, 16894);
+  assert.deepEqual(excluded, [[6, 152], [6, 153]]);
   assert.deepEqual(failures, [], `truth.json stable failures:\n${failures.join('\n')}`);
 });
 

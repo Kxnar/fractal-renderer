@@ -428,7 +428,7 @@ test('phone viewport layout, locations panel, and deep link restore work cleanly
       assert.ok(before.hash.includes('f=mandelbrot'), 'URL fragment not updated');
 
       // Reload directly at the deep-link fragment
-      await page.goto(baseUrl + '/' + before.hash);
+      await page.reload();
       await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), { timeout: 20000 });
       const after = await page.evaluate(() => {
         const s = window.FractalViewer.getState();
@@ -552,8 +552,7 @@ function buildPatchedGPUProbeSource() {
       var hi:f32=floor(v/65536.0);var mid:f32=floor((v-hi*65536.0)/256.0);
       if(u[0].x>0.0){return vec3f(hi,mid,v-hi*65536.0-mid*256.0)/255.0;}`
   );
-  patch('FRAME=9', 'FRAME=1e9');
-  patch(':k>.5?Infinity:0', ':0');
+  patch('const cost=k=>known?steps*k*k/known:k>.5?Infinity:0;', 'const cost=k=>0;');
   return source;
 }
 
@@ -637,6 +636,28 @@ async function runGPUBackendTest(t, kind) {
       assert.ok(state.tones > 15, `${locName} rendered flat image (${state.tones} tones) on ${expectedLabel}`);
     }
 
+    // Read the unmodified Newton shader. A white palette makes a root
+    // distinguishable from the untinted background even at iteration zero.
+    const newton = await page.evaluate(async kind => {
+      const gpu = KX.fieldGPU;
+      await gpu.prepare('newton');
+      const read = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      const red = [];
+      for (const cx of [0, 1e-6, 1]) {
+        const job = { id: 'newton', w: 16, h: 16, cx, cy: 0, zoom: 512, span: 2.05 / 512 };
+        await new Promise(resolve => gpu.after(resolve));
+        if (!gpu.canRender(job) || gpu.canRender({ ...job, zoom: 513 })) throw Error('Newton routing');
+        await gpu.refine(job, Array(5).fill([255, 255, 255]), out => {
+          if (!out?.getContext(kind)) return;
+          read.drawImage(out, 0, 0);
+          red.push(read.getImageData(8, 8, 1, 1).data[0]);
+        });
+      }
+      return red;
+    }, kind);
+    assert.equal(newton.length, 3, 'Newton fell back to another backend');
+    assert.ok(newton[0] <= 15 && newton[1] <= 15 && newton[2] > 15, `Newton pole, timeout, root: ${newton}`);
+
     // 2. Verify all 66 truth.json scenes (1x to 1e100x), excluding precision-unconverged samples
     const probePage = await context.newPage();
     probePage.on('pageerror', e => errors.push(e.message));
@@ -661,7 +682,7 @@ async function runGPUBackendTest(t, kind) {
           })
       );
       const rows = await probePage.evaluate(
-        async scenes => {
+        async ({ scenes, kind }) => {
           const read = document.createElement('canvas');
           read.width = read.height = 16;
           const ctx = read.getContext('2d', { willReadFrequently: true });
@@ -685,6 +706,9 @@ async function runGPUBackendTest(t, kind) {
               all.push(null);
               continue;
             }
+            if (!out.getContext(kind) || out.width !== 16 || out.height !== 16) {
+              throw Error(`Expected 16×16 ${kind} output for ${s.id} at ${s.zoom}`);
+            }
             ctx.drawImage(out, 0, 0);
             const d = ctx.getImageData(0, 0, 16, 16).data;
             const counts = [];
@@ -696,7 +720,7 @@ async function runGPUBackendTest(t, kind) {
           }
           return all;
         },
-        truthScenes.map(s => ({
+        { kind, scenes: truthScenes.map(s => ({
           id: s.id,
           zoom: s.zoom,
           span: s.span,
@@ -705,7 +729,7 @@ async function runGPUBackendTest(t, kind) {
           cy: Number(parseDecimal448(s.y)) / S448_NUM,
           fx: String(parseDecimal448(s.x)),
           fy: String(parseDecimal448(s.y)),
-        }))
+        })) }
       );
 
       let firm = 0;
@@ -745,6 +769,9 @@ async function runGPUBackendTest(t, kind) {
           `${firm}/${firmAll} stable (${((100 * firm) / firmAll).toFixed(2)}%), ` +
           `${convOk}/${convAll} converged`
       );
+      assert.equal(rows.length, 66);
+      assert.equal(convAll, 16894);
+      assert.equal(firmAll, 12511);
       assert.deepEqual(failures, [], `${kind} truth.json failures:\n${failures.join('\n')}`);
     } finally {
       await probePage.close();
@@ -809,7 +836,10 @@ test('GPU review regressions: Fern switch without prepare loop, failed WebGL all
       Object.defineProperty(navigator, 'gpu', { value: undefined, configurable: true });
       const orig = WebGL2RenderingContext.prototype.texImage2D;
       WebGL2RenderingContext.prototype.texImage2D = function (target, level, internalformat, width, ...rest) {
-        if (internalformat === this.RG32F) return orig.call(this, target, level, internalformat, -1, ...rest);
+        if (internalformat === this.RG32F) {
+          window.injectedFailure = true;
+          return orig.call(this, target, level, internalformat, -1, ...rest);
+        }
         return orig.call(this, target, level, internalformat, width, ...rest);
       };
     });
@@ -819,6 +849,11 @@ test('GPU review regressions: Fern switch without prepare loop, failed WebGL all
         () => window.FractalViewer && window.FractalViewer.settled() && !window.FractalViewer.getState().backend.includes('WebGL'),
         { timeout: 20000 }
       );
+      const supported = await page.evaluate(() => {
+        const gl = document.createElement('canvas').getContext('webgl2');
+        return Boolean(gl?.getExtension('EXT_color_buffer_float'));
+      });
+      if (supported) assert.ok(await page.evaluate(() => window.injectedFailure), 'WebGL fault was never injected');
       const bright = await page.evaluate(() => {
         const c = document.querySelector('#field');
         const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;

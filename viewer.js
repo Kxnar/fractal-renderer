@@ -1224,6 +1224,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function presentGPU(job, source, t0) {
       if (cached && cached.id === job.id) rememberOverview(cachedInField ? field : cache, cached);
       retainSharp(job);
+      lastBackend = detectGPUBackend(source);
       cached = job;
       cachedInField = true;
       sizeField(false);
@@ -1231,7 +1232,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       rememberOverview(field, job);
       lastDrawn = null;
       setShown(view, job.request);
-      lastBackend = detectGPUBackend(source);
       // Do not display command submission time as a GPU render time; measure to completion when supported.
       lastFrameMs = null;
       measureGPUCompletion(source, lastBackend, t0);
@@ -1281,7 +1281,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           source => {
             if (openingJob === job) openingJob = null;
             if (source && view && view.id === job.id && request === job.request && !viewDirty) {
-              presentGPU({ ...job, preview: false }, source, t0, true);
+              presentGPU({ ...job, preview: false }, source, t0);
             }
           },
           cached?.gpu && cached.request === request && !cached.preview,
@@ -1303,9 +1303,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       gpuAgain = false;
       const t0 = performance.now();
-      const source = gpu.render({ ...job, preview: true }, palette);
+      const source = gpu.render(job, palette, lowEnd);
       if (!source) return false;
-      presentGPU({ ...job, preview: true }, source, t0, false);
+      // Keep the actual preview dimensions. Full scale can still have a partial survey.
+      presentGPU({ ...job, preview: true }, source, t0);
       return true;
     }
 
