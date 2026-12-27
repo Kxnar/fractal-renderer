@@ -1101,3 +1101,94 @@ test('neighbour shader warm-up keeps its deadline during motion and stops on tea
     await page.close();
   }
 });
+
+test('a shared dive waits for input, respects reduced motion and lands on the direct image', async () => {
+  const { DIVES, encodeViewHash } = require('../viewer.js');
+  const route = DIVES[0];
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true,
+    isMobile: true, reducedMotion: 'reduce' });
+  const settled = () => page.waitForFunction(() => window.FractalViewer?.settled());
+  const canvas = () => page.evaluate(() => document.querySelector('#field').toDataURL());
+  // A time-sliced survey can change its iteration limit even across two
+  // direct opens. Complete the same survey in one pass on both sides.
+  await page.route('**/engine-gpu.js', r => r.fulfill({
+    contentType: 'text/javascript',
+    body: fs.readFileSync(path.join(ROOT, 'engine-gpu.js'), 'utf8')
+      .replace('setup(job,palette,3)', 'setup(job,palette,Infinity)'),
+  }));
+  try {
+    await page.goto(baseUrl + '/#dive=' + route.key);
+    await settled();
+    const depth = () => page.evaluate(() => FractalViewer.getState().dive.depth);
+    assert.equal(await depth(), 0);
+    assert.equal(await page.textContent('#dive-play'), 'Next');
+    await page.tap('#dive-play');
+    await settled();
+    assert.ok(await depth() > 0);
+    assert.equal(await page.evaluate(() => FractalViewer.getState().dive.playing), false);
+    await page.tap('#dive-reverse');
+    assert.equal(await depth(), 0);
+    // Seek close to the target, then exercise the real animation and landing.
+    await page.evaluate(() => {
+      const slider = document.querySelector('#dive-depth');
+      slider.value = 999;
+      slider.dispatchEvent(new Event('input'));
+    });
+    await settled();
+    assert.equal(await page.isVisible('#dive-note'), true);
+    if (await page.evaluate(() => FractalViewer.getState().backend.startsWith('WebG'))) {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.waitForFunction(() => document.querySelector('#dive-play').textContent === 'Resume');
+      await settled();
+    }
+    await page.tap('#dive-play');
+    await settled();
+    assert.equal(await depth(), route.depth);
+    const landed = await canvas();
+    assert.ok(landed.length > 10000);
+    await page.goto('about:blank');
+    await page.goto(baseUrl + '/' + encodeViewHash(route.target));
+    await settled();
+    assert.equal(await page.isHidden('#dive-panel'), true);
+    assert.ok(landed === await canvas(), 'dive landing differs from the direct link');
+  } finally {
+    await page.close();
+  }
+});
+
+test('live dive pauses, reverses and yields the displayed camera to manual input', async t => {
+  const page = await browser.newPage({ viewport: { width: 640, height: 400 } });
+  const state = () => page.evaluate(() => FractalViewer.getState());
+  const settled = () => page.waitForFunction(() => window.FractalViewer?.settled());
+  try {
+    await page.goto(baseUrl + '/');
+    await settled();
+    assert.equal((await state()).dive, null);
+    await page.focus('#btn-dive');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => FractalViewer.getState().dive?.depth > 0.3 ||
+      document.querySelector('#dive-play').textContent === 'Next');
+    if ((await state()).dive.depth === 0) {
+      assert.match((await state()).backend, /WASM|JS/);
+      return t.skip('No GPU for continuous playback');
+    }
+    await page.keyboard.press('Space');
+    await settled();
+    const paused = await state();
+    assert.equal(paused.dive.playing, false);
+    await page.click('#dive-reverse');
+    await page.waitForFunction(d => FractalViewer.getState().dive.depth < d, paused.dive.depth);
+    await page.mouse.move(320, 155);
+    await page.mouse.wheel(0, -120);
+    await page.waitForFunction(() => !FractalViewer.getState().dive);
+    await settled();
+    const manual = await state();
+    assert.ok(manual.view.span < 3.4 && manual.view.span > 0.1);
+    assert.ok(page.url().includes('wide=1'));
+    await page.reload();
+    await settled();
+    assert.equal((await state()).view.zoom, manual.view.zoom);
+  } finally {
+    await page.close();
+  }
+});

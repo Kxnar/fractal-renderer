@@ -1159,7 +1159,15 @@ KX.fieldGPU=(()=>{
         if(backend.restore(job))return done(backend.target);
       }
       let state;
-      while(!(state=setup(job,palette,3)).complete){
+      // A dive draws ahead at a stable resolution. Split expensive views
+      // into bands too, but only spend a preview survey on moving frames.
+      if(job.dive){
+        state=setup(job,palette,.5);
+        // Do not spend the entire flight tracing wide interiors. Stops
+        // and landings still use the ordinary full survey and retries.
+        const extra=Math.min(4096,Math.ceil(384*Math.sqrt(Math.max(1,job.zoom))));
+        data[2]=Math.min(data[2],data[15]+extra);
+      }else while(!(state=setup(job,palette,3)).complete){
         await new Promise(resolve=>setTimeout(resolve));
         if(!current())return;
       }
@@ -1184,7 +1192,7 @@ KX.fieldGPU=(()=>{
       }
       // A tile offset must fit in two bytes. Previews never wait for a readback.
       const tile=Math.max(2,Math.ceil(Math.max(job.w,job.h)/64));
-      if(backend.correct&&tile<=256&&data[2]>data[15]+48)data[43]=tile;
+      if(!job.dive&&backend.correct&&tile<=256&&data[2]>data[15]+48)data[43]=tile;
       let previous;
       for(let y=0;y<job.h;){
         const rows=Math.min(job.h-y,Math.max(floor,Math.floor(PIECE*(rate[name]||row*job.h/PIECE/8)/row/8)*8));
@@ -1206,6 +1214,9 @@ KX.fieldGPU=(()=>{
     }catch{fail(backend?.target)}
   }
   return {start,render,refine,canRender,pending:()=>starting,busy:()=>pending>1,
+    // A dive can approach its destination from a much wider reference.
+    // Start the landing with the same clean survey as a direct link.
+    resetPlan(id){delete plans[id]},
     cancel(drop=false){
       epoch++;
       if(drop){idle=null;backend?.cancel?.()}

@@ -2,7 +2,7 @@
 
 Explore nine fractals in your browser, from a branching fern to the Mandelbrot set.
 
-**[Open the live viewer](https://kxnar.github.io/fractal-renderer/)** · [Explore this view][minibrot]
+**[Open the live viewer](https://kxnar.github.io/fractal-renderer/)** · [Explore this view][minibrot] · [Dive from the whole set][dive]
 
 [![A miniature Mandelbrot set surrounded by gold and violet filaments at 1.6 × 10⁹¹ magnification](docs/images/period-148.png)][minibrot]
 
@@ -13,6 +13,14 @@ Explore nine fractals in your browser, from a branching fern to the Mandelbrot s
 - An [independent program](docs/deep-zoom.md#what-the-accuracy-test-measures) checks 16,896 points across 66 scenes using up to 1,024 bits of precision.
 
 Scroll or pinch to zoom and drag to pan. **Link** saves the exact view and **PNG** downloads the image. Use the arrow keys to switch fractals, Shift + arrows to pan and 0 to reset.
+
+## Dive into Seahorse Valley
+
+[Open the dive][dive] and press **Play**. Pause, go back up or drag to take over. **Link** shares the route. If you prefer reduced motion, use **Next** and **Back** to explore it in stills.
+
+[![A live WebGPU dive through rings of gold and violet to the Period-148 minibrot](docs/images/dive.webp)][dive]
+
+*The last stretch, recorded from the viewer. [How the zoom scale works and where 64-bit coordinates run out](docs/deep-zoom.md#the-dive).*
 
 ## How accurate is it?
 
@@ -31,3 +39,4 @@ To load WebAssembly on demand, run `python3 -m http.server -b 127.0.0.1` in the 
 The renderer comes from [Kxnar’s personal site](https://github.com/Kxnar/kxnar.github.io). This repository adds the standalone controls, saved views, PNG export, split C kernels, tests and benchmarks.
 
 [minibrot]: https://kxnar.github.io/fractal-renderer/#f=mandelbrot&z=1.6e91&x=-0.74421342708911770972534020038299494799651435442761796177712487795435126346555871225104043221871607330692680866624191290553466857299091303186&y=0.13160516077378025895774639906187969950110035797817679104474842514182878132610781675659969828244279807969819714199091015122982860899837560115
+[dive]: https://kxnar.github.io/fractal-renderer/#dive=period-148
