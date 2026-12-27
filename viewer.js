@@ -578,7 +578,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const cap = initial * stripH * w * 4;
       bufPool = bufPool.filter(buf => buf.byteLength >= cap);
       const frameId = nextFrameId++;
-      const base = { id, w, h, span, cx: job.cx, cy: job.cy, zoom: job.zoom, preview: Boolean(job.preview), fx, fy };
+      const base = {
+        id, w, h, span, cx: job.cx, cy: job.cy, zoom: job.zoom,
+        preview: Boolean(job.preview), densityScale: job.densityScale, fx, fy,
+      };
       job._parallel = count;
       batch = {
         job,
@@ -779,11 +782,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     function matchDensity(job, target) {
-      if ((job.id !== 'fern' && job.id !== 'sierpinski') || job.fx !== undefined || target.fx !== undefined) return;
+      if (!isGeometryFractal(job.id) || job.fx !== undefined || target.fx !== undefined) return;
       const full = makeCPUJob(false, request);
       const density = (zoom, w, h) => Math.min(zoom * 5, 8000000 / (w * h));
       const ratio = density(target.zoom, full.w, full.h) / density(job.zoom, job.w, job.h);
-      const gain = (Math.sqrt(ratio) * target.span) / job.span;
+      // The tree samples branch length. Fern and triangle sample an area with a fixed hit cap.
+      const gain = job.id === 'tree'
+        ? Math.sqrt(Math.min(job.w / full.w, job.h / full.h) * target.span / job.span)
+        : Math.sqrt(ratio) * target.span / job.span;
       if (gain < 1) {
         ctx.save();
         ctx.fillStyle = '#080d14';
@@ -1000,6 +1006,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return out;
     }
 
+    // Neighbours in an enlarged preview span more of the scene. Correct only
+    // the density fade, keeping the palette waves filtered at source resolution.
+    function previewDensity(w, h, span, full) {
+      const relativeResolution = Math.min(w, h) / Math.min(full.w, full.h) * full.span / span;
+      return Math.max(0.14, relativeResolution ** 0.65);
+    }
+
     function makeCPUJob(preview, req) {
       const fullMax = lowEnd ? 1400000 : 2350000;
       let budget = preview ? (worker ? previewBudget : 18000) : worker ? fullMax : 850000;
@@ -1043,7 +1056,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         w = Math.max(1, Math.round(width * ratio));
         h = Math.max(1, Math.round(height * ratio));
       }
-      return { ...jobView, preview, request: req, w, h };
+      let densityScale = 1;
+      if (preview && !isGeometryFractal(view.id) && view.id !== 'newton') {
+        densityScale = previewDensity(w, h, jobView.span, makeCPUJob(false, req));
+      }
+      return { ...jobView, preview, request: req, w, h, densityScale };
     }
 
     function makeProgressiveJob(fullJob) {
@@ -1082,7 +1099,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (cached && cached.id === id && cached.request === fullJob.request) {
         existingPx = cached.w * cached.h;
       }
-      const mid = { ...fullJob, preview: true, stage: 1, w, h };
+      const densityScale = id === 'newton' ? 1 : previewDensity(w, h, fullJob.span, fullJob);
+      const mid = { ...fullJob, preview: true, stage: 1, w, h, densityScale };
       if (sharpCovers(fullJob)) {
         if (sharperThan(mid)) return null;
         const zoomRatio = sharp.span / fullJob.span;

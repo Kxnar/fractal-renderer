@@ -20,7 +20,7 @@ const fract=v=>v-Math.floor(v);
 const grain=(x,y)=>fract(52.982*fract(x*.06711+y*.005837));
 
 // palette: five [r,g,b]. px,py: world position. wave: the slow background swell, 0 in previews.
-function shade(count,slope,palette,x,y,px,py,preview=false){
+function shade(count,slope,palette,x,y,px,py,preview=false,densityScale=1){
   const wave=preview?0:3*Math.sin(px*7+Math.sin(py*8+px));
   const base=2+10*grain(x,y)+wave,ground=[base,base+3,base+10];
   if(count<0)return ground;
@@ -29,7 +29,7 @@ function shade(count,slope,palette,x,y,px,py,preview=false){
   let value=.4+.34*Math.cos(angle)*fade(slope,slow)+.17*Math.cos(2.8*angle)*fade(slope,2.8*slow)
     +.085*Math.cos(2*PI*count)*fade(slope,2*PI)+.23*(line*sharp+.14945*(1-sharp));
   value=4*Math.min(1,Math.max(0,value));
-  const level=(1-Math.exp(-.135*Math.max(0,count)))*(1-DENSITY*(1-fade(slope,.55)));
+  const level=(1-Math.exp(-.135*Math.max(0,count)))*(1-DENSITY*(1-fade(preview?slope*densityScale:slope,.55)));
   const k=Math.min(3,Math.floor(value)),t=value-k;
   return ground.map((g,c)=>g+(palette[k][c]+(palette[k+1][c]-palette[k][c])*t)*level);
 }

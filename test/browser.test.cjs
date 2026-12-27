@@ -323,7 +323,13 @@ test('no partial frames exposed while dragging on phone viewport', async () => {
       }
       return draw.call(this, image, x, y, w, h, ...rest);
     };
+    window.scales = [];
     window.Worker = class extends Worker {
+      postMessage(message, ...rest) {
+        const job = message.__p ? message.job : message;
+        if (job.preview && !job.stage) window.scales.push(job.densityScale);
+        return super.postMessage(message, ...rest);
+      }
       set onmessage(fn) {
         super.onmessage =
           fn &&
@@ -362,7 +368,7 @@ test('no partial frames exposed while dragging on phone viewport', async () => {
         field.setPointerCapture = () => {};
         const touch = (type, x, y) =>
           field.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'touch', clientX: x, clientY: y }));
-        window.paints.length = 0;
+        window.paints.length = window.scales.length = 0;
         touch('pointerdown', 195, 340);
         let updates = 0;
         for (let i = 1; i <= 60; i++) {
@@ -374,11 +380,13 @@ test('no partial frames exposed while dragging on phone viewport', async () => {
         touch('pointerup', 195, 340);
         return {
           updates,
+          scales: window.scales,
           partial: window.paints.filter(p => p.partial).length,
           minColumns: Math.floor(Math.min(...window.paints.map(p => p.columns))),
         };
       });
 
+      assert.ok(result.scales.some(k => k >= 0.14 && k < 1), 'missing CPU pan correction for ' + id);
       assert.equal(result.partial, 0, `partial frame exposed during pan for ${id}`);
       assert.ok(result.updates >= 30, `pan stalled for ${id}: updates=${result.updates}`);
       await page.waitForFunction(() => window.FractalViewer.settled(), { timeout: 20000 });
@@ -386,6 +394,33 @@ test('no partial frames exposed while dragging on phone viewport', async () => {
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
+  }
+});
+
+test('projected tree brightness follows branch length during zoom', async () => {
+  const page = await browser.newPage({ viewport: { width: 393, height: 680 }, reducedMotion: 'reduce' });
+  try {
+    await page.goto(baseUrl + '/#f=tree&z=1&x=0&y=0.05');
+    await page.waitForFunction(() => window.FractalViewer?.settled());
+    const sample = await page.evaluate(async () => {
+      const field = document.querySelector('#field');
+      const ctx = field.getContext('2d');
+      const fill = ctx.fillRect;
+      const gains = [];
+      ctx.fillRect = function (...args) {
+        if (this.fillStyle === '#080d14') gains.push(1 - this.globalAlpha);
+        return fill.apply(this, args);
+      };
+      field.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: -240, clientX: innerWidth / 2, clientY: innerHeight / 2, cancelable: true,
+      }));
+      await new Promise(requestAnimationFrame);
+      return { gain: gains[0], zoom: FractalViewer.getState().view.zoom };
+    });
+    assert.ok(sample.zoom > 1 && sample.zoom < 12);
+    assert.ok(Math.abs(sample.gain - 1 / Math.sqrt(sample.zoom)) < 1e-5, JSON.stringify(sample));
+  } finally {
+    await page.close();
   }
 });
 

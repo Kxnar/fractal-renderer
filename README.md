@@ -26,7 +26,7 @@ Full 801×451 frames at 10¹⁰⁰×, measured from dispatch to pixel assembly. 
 | Burning Ship | 61.7 ms | 15.0 ms | 4.11× |
 | Tricorn | 46.6 ms | 13.2 ms | 3.53× |
 
-Medians of five alternating rounds on a shared Ryzen 7 5700U laptop, Linux and Chromium 148. One-minute load averaged 22.01 at the start and 23.44 at the end on 16 logical CPUs. [Full timings, spread and interaction traces](bench/results.md) · [JSON](bench/results.json)
+Medians of five alternating rounds at `a022566` on a shared Ryzen 7 5700U laptop, Linux and Chromium 148. One-minute load averaged 22.01 at the start and 23.44 at the end on 16 logical CPUs. [Full timings, spread and interaction traces](bench/results.md) · [JSON](bench/results.json)
 
 **The trade-off** is visible on easy CPU scenes. Filtering colour using neighbouring escape counts adds work. At 1×, single-threaded WASM took 39.45 ms for Julia and 52.15 ms for Dendrite, up from 22.06 and 33.99 ms with the earlier renderer. [Comparison method](docs/deep-zoom.md#measuring-the-cost-of-colour)
 

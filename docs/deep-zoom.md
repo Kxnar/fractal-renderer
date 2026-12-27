@@ -28,6 +28,8 @@ A 32×18 survey estimates how long the escaping points need. The target is four 
 
 The colour pass uses the mean absolute count difference to available horizontal and vertical neighbours, capped at 40 per neighbour. It attenuates each palette wave by `exp(−0.175 × (slope × frequency)²)`. This reduces aliasing on fine filaments. Computing and reading neighbouring counts adds CPU work even when pixels escape quickly. [The reference implementation](../test/shade-reference.cjs) specifies the palette and limit rules.
 
+Enlarging a small CPU preview increases the spacing between its samples. The viewer scales the density fade by the relative resolution raised to 0.65, with a floor of 0.14. Palette waves still use the original slope. When a cached tree is projected, the gain follows the square root of the relative branch sampling density. Neither correction is applied to the final full-resolution render.
+
 ## Which code draws a frame
 
 WebGPU computes escape counts into an RG32Float texture and shades them in a second pass. WebGL2 uses fragment shaders. Motion can reduce source resolution. Once input stops, the viewer finishes the survey and draws in bands. A failed WebGL allocation is tested by injecting an invalid texture size and checking that a CPU frame appears.

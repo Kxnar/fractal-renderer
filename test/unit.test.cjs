@@ -560,7 +560,8 @@ test('rendered band-limited shading matches shade-reference.cjs within 1/255 acr
 
   for (const id of ['mandelbrot', 'dendrite', 'julia', 'burning-ship', 'tricorn']) {
     const palette = jsEngine.fieldPalette(id);
-    for (const preview of [false, true]) {
+    for (const [preview, densityScale] of [[false, 1], [true, 1], [true, 0.14], [true, 0.375]]) {
+      new Float32Array(memory.buffer, palPtr, 4)[3] = preview ? densityScale : 0;
       syncPal(id);
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
@@ -586,7 +587,8 @@ test('rendered band-limited shading matches shade-reference.cjs within 1/255 acr
               y,
               -0.73 + (x - w / 2) * unit,
               0.13 + (y - h / 2) * unit,
-              preview
+              preview,
+              densityScale
             )
           );
           for (let c = 0; c < 3; c++) worst = Math.max(worst, Math.abs(expected[c] - rgb[k * 4 + c]));
@@ -610,6 +612,24 @@ test('rendered band-limited shading matches shade-reference.cjs within 1/255 acr
     }
     assert.ok(insideMaxR < 25, `${label} interior unexpectedly bright: maxR=${insideMaxR}`);
     assert.ok(outsideBright > 100, `${label} escaping pixels not shaded: bright=${outsideBright}`);
+  }
+});
+
+test('enlarged CPU previews retain brightness without changing subsequent full frames', () => {
+  for (const id of ['julia', 'mandelbrot']) {
+    const scene = codec.FRACTAL_BY_ID[id];
+    const job = { ...scene, w: 160, h: 100, zoom: 1 };
+    const frames = [];
+    for (const { renderField } of [jsEngine, wasmEngine]) {
+      const full = renderField(job);
+      const preview = renderField({ ...job, preview: true });
+      const enlarged = renderField({ ...job, preview: true, densityScale: 0.25 });
+      const energy = frame => frame.reduce((sum, c, k) => sum + ((k & 3) === 3 ? 0 : c), 0);
+      assert.ok(energy(enlarged) > energy(preview) * 1.01, id + ' preview stayed dark');
+      assert.deepEqual(renderField({ ...job, densityScale: 0.25 }), full);
+      frames.push(enlarged);
+    }
+    assertEscapeFramesClose(...frames, job.w, job.h, id + ' enlarged');
   }
 });
 
