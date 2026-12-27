@@ -34,6 +34,7 @@
       </nav>
 
       <div class="pill actions" role="toolbar" aria-label="View tools">
+        <button id="btn-dive" type="button" aria-controls="dive-panel" aria-expanded="false">Dive</button>
         <button id="btn-locations" type="button" aria-expanded="false" aria-controls="locations-panel">Locations</button>
         <button id="btn-link" type="button" title="Copy link to exact view">Link</button>
         <button id="btn-png" type="button" title="Save current canvas as PNG">PNG</button>
@@ -48,6 +49,24 @@
       </div>
       <ul id="locations-list"></ul>
     </aside>
+
+    <section id="dive-panel" class="pill" aria-label="Mandelbrot dive" hidden>
+      <div class="dive-line">
+        <select id="dive-target" aria-label="Dive destination"></select>
+        <button type="button" id="dive-exit" title="Exit dive (Esc)" aria-label="Exit dive">×</button>
+      </div>
+      <div class="dive-line">
+        <output id="dive-scale" aria-live="off"></output>
+        <span>from the whole set</span>
+      </div>
+      <input type="range" id="dive-depth" aria-label="Dive depth" min="0" max="1000" value="0">
+      <div class="dive-line">
+        <button type="button" id="dive-play">Play</button>
+        <button type="button" id="dive-reverse">Go up</button>
+        <a id="dive-finish">Skip to end</a>
+      </div>
+      <p id="dive-note" role="status" hidden>64-bit coordinates repeat. Offsets still work.</p>
+    </section>
 
     <footer class="hud-bottom">
       <section class="pill telemetry" aria-label="View readout">

@@ -96,8 +96,8 @@ function deepThreshold(id) {
   return isGeometryFractal(id) ? 12 : 100000;
 }
 
-function clampZoom(z) {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+function clampZoom(z, wide = false) {
+  return Math.min(MAX_ZOOM, Math.max(wide ? WHOLE_ZOOM : MIN_ZOOM, z));
 }
 
 // Convert a decimal string (with optional sign and exponent) to a 448-bit fixed-point BigInt.
@@ -161,6 +161,7 @@ function formatCoord(view, axis, minDim = 900) {
 }
 
 function formatZoom(zoom) {
+  if (zoom > 0 && zoom < 0.01) return +zoom.toPrecision(3) + '×';
   if (!Number.isFinite(zoom)) return '1×';
   if (zoom < 10) return zoom.toFixed(2).replace(/\.?0+$/, '') + '×';
   if (zoom < 1000) return zoom.toFixed(1).replace(/\.0$/, '') + '×';
@@ -184,7 +185,7 @@ function encodeViewHash(view) {
   const x = view.fx !== undefined ? fixedToDecimal(view.fx, ROUNDTRIP_DECIMALS) : String(view.cx);
   const y = view.fy !== undefined ? fixedToDecimal(view.fy, ROUNDTRIP_DECIMALS) : String(view.cy);
   const z = String(view.zoom);
-  return `#f=${encodeURIComponent(view.id)}&z=${encodeURIComponent(z)}&x=${encodeURIComponent(x)}&y=${encodeURIComponent(y)}`;
+  return `#f=${encodeURIComponent(view.id)}&z=${encodeURIComponent(z)}&x=${encodeURIComponent(x)}&y=${encodeURIComponent(y)}${view.zoom < MIN_ZOOM ? '&wide=1' : ''}`;
 }
 
 // Decode a URL fragment back into a view object, or return null if absent/invalid.
@@ -201,7 +202,7 @@ function decodeViewHash(hash) {
   const yRaw = params.get('y');
   const zNum = zRaw === null ? 1 : Number(zRaw);
   if (!Number.isFinite(zNum) || zNum <= 0) return null;
-  const zoom = clampZoom(zNum);
+  const zoom = clampZoom(zNum, id === 'mandelbrot' && params.get('wide') === '1');
   const span = spec.span / zoom;
   if (xRaw === null || yRaw === null) {
     return { id: spec.id, cx: spec.cx, cy: spec.cy, span, zoom };
@@ -233,6 +234,46 @@ function locationToView(loc) {
   return { id: spec.id, cx: Number(loc.x), cy: Number(loc.y), span, zoom };
 }
 
+// The normal Mandelbrot preset is already inside Seahorse Valley. Measure a
+// dive from a wider frame, keeping the chosen fixed-point centre throughout.
+const WHOLE_SPAN = 3.4;
+const WHOLE_ZOOM = FRACTAL_BY_ID.mandelbrot.span / WHOLE_SPAN;
+const DIVES = [
+  ['period-148', 'Period-148 minibrot'],
+  ['period-60', 'Period-60 minibrot'],
+  ['spiral', 'Seahorse Valley spiral'],
+].map(([key, name]) => {
+  const target = locationToView(DEEP_LOCATIONS.find(loc => loc.name === name));
+  return { key, name, target, depth: Math.log(WHOLE_SPAN / target.span) };
+});
+
+function diveView(route, depth) {
+  if (depth >= route.depth) return { ...route.target };
+  const span = WHOLE_SPAN * Math.exp(-depth);
+  const { id, cx, cy, fx, fy } = route.target;
+  const zoom = FRACTAL_BY_ID[id].span / span;
+  return { id, cx, cy, span, zoom, ...(zoom > deepThreshold(id) && { fx, fy }) };
+}
+
+// Beyond half the distance to the next representable number, rounding
+// can distinguish a pixel from the centre. Test both horizontal neighbours
+// directly, including ties and the asymmetric gap at a power of two.
+function collapsedPixels(cx, span, w, h) {
+  const step = span / Math.min(w, h);
+  return cx + step === cx || cx - step === cx;
+}
+
+function diveMagnification(span) {
+  const n = WHOLE_SPAN / span;
+  if (n < 1000) return formatZoom(n);
+  const groups = Math.floor(Math.log10(n) / 3);
+  const unit = ['', 'thousand', 'million', 'billion', 'trillion'][groups];
+  if (unit) return +(n / 1000 ** groups).toPrecision(3) + ' ' + unit + '×';
+  const exp = Math.floor(Math.log10(n));
+  const power = String(exp).replace(/\d/g, d => '⁰¹²³⁴⁵⁶⁷⁸⁹'[d]);
+  return +(n / 10 ** exp).toPrecision(3) + ' × 10' + power;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     FRACTALS,
@@ -256,6 +297,10 @@ if (typeof module !== 'undefined' && module.exports) {
     encodeViewHash,
     decodeViewHash,
     locationToView,
+    DIVES,
+    diveView,
+    collapsedPixels,
+    diveMagnification,
   };
 }
 
@@ -281,6 +326,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       );
     if (window.KX?.fieldGPU && !compatibleGPU(KX.fieldGPU)) KX.fieldGPU = null;
 
+    let dive = null;
     let idx = 0;
     let view = null;
     let width = 0;
@@ -332,7 +378,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function syncUrlHash() {
       if (!view) return;
-      const hash = encodeViewHash(view);
+      const hash = dive ? '#dive=' + dive.route.key : encodeViewHash(view);
       if (!hash || hash === lastSyncedHash) return;
       lastSyncedHash = hash;
       try {
@@ -1423,6 +1469,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function onGPUReady(failed = false) {
       if (fieldLost || document.hidden || !view) return;
       if (failed) {
+        if (dive) stopDiveMotion();
         stopWarming();
         openingJob = preparing = null;
         gpuAgain = false;
@@ -1470,6 +1517,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     function select(next) {
+      exitDive();
       const targetIdx =
         typeof next === 'string'
           ? Math.max(0, FRACTALS.findIndex(f => f.id === next))
@@ -1486,12 +1534,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       announce(`${spec.name}`);
     }
 
-    function setView(nextView) {
+    function setView(nextView, fromDive = false) {
       if (!nextView || !FRACTAL_BY_ID[nextView.id]) return false;
+      if (!fromDive) exitDive();
       const spec = FRACTAL_BY_ID[nextView.id];
       const targetIdx = FRACTALS.findIndex(f => f.id === spec.id);
       resetCameraState(targetIdx);
-      const zoom = clampZoom(nextView.zoom || 1);
+      const zoom = clampZoom(nextView.zoom || 1, spec.id === 'mandelbrot' && nextView.span > spec.span / MIN_ZOOM);
       const span = nextView.span > 0 ? nextView.span : spec.span / zoom;
       view = { id: spec.id, cx: nextView.cx, cy: nextView.cy, span, zoom };
       if (nextView.fx !== undefined && nextView.fy !== undefined) {
@@ -1522,6 +1571,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const sw = Math.max(1, Math.round(w * dpi));
       const sh = Math.max(1, Math.round(h * dpi));
       if (view && w === width && h === height && sw === settledWidth && sh === settledHeight) return;
+      if (dive) stopDiveMotion();
       width = w;
       height = h;
       settledWidth = sw;
@@ -1612,13 +1662,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     function move(x, y, dx, dy, factor = 1) {
+      exitDive();
       stepZoom = null;
-      updateView(x, y, dx, dy, clampZoom(view.zoom * factor));
+      updateView(x, y, dx, dy, clampZoom(view.zoom * factor, view.zoom < MIN_ZOOM));
       requestMove();
     }
 
     function zoomBy(factor) {
-      const to = clampZoom((stepZoom?.to ?? view.zoom) * factor);
+      exitDive();
+      const to = clampZoom((stepZoom?.to ?? view.zoom) * factor, view.zoom < MIN_ZOOM);
       stepZoom = { from: view.zoom, to, start: performance.now() };
       requestMove();
     }
@@ -1660,6 +1712,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       locationsPanel.hidden = !open;
       btnLocations.setAttribute('aria-expanded', String(open));
       if (open) {
+        exitDive(true);
         const first = locationsPanel.querySelector('button.loc-btn');
         if (first) first.focus({ preventScroll: true });
       } else if (restoreFocus) {
@@ -1750,7 +1803,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
         clearTimeout(linkResetTimer);
         btnLink.textContent = copied ? 'Copied' : 'Updated';
-        announce(copied ? 'Exact view link copied' : 'Exact view link updated in address bar');
+        announce(copied ? (dive ? 'Dive link copied' : 'Exact view link copied') : 'Link updated in address bar');
         linkResetTimer = setTimeout(() => {
           btnLink.textContent = 'Link';
         }, 1600);
@@ -1772,10 +1825,237 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
     }
 
+    // Shared routes start paused. Link shares the route even during a seek.
+    const divePanel = $('#dive-panel');
+    const diveButton = $('#btn-dive');
+    const destination = $('#dive-target');
+    const depthBar = $('#dive-depth');
+    const diveScale = $('#dive-scale');
+    const play = $('#dive-play');
+    const reverse = $('#dive-reverse');
+    const note = $('#dive-note');
+
+    function updateDive() {
+      if (!dive) return;
+      const { route, depth, direction, playing, stills } = dive;
+      const label = diveMagnification(view.span);
+      if (diveScale.textContent !== label) diveScale.textContent = label;
+      depthBar.value = Math.round(depth / route.depth * 1000);
+      depthBar.setAttribute('aria-valuetext', label + ' from the whole set');
+      const up = direction < 0;
+      const arrived = depth === route.depth;
+      const action = stills ? 'Next' : playing ? 'Pause' : arrived ? 'Go up' : up ? 'Resume up' : depth ? 'Resume' : 'Play';
+      if (play.textContent !== action) play.textContent = action;
+      const other = stills ? 'Back' : arrived && !playing ? 'Replay' : up ? 'Go down' : 'Go up';
+      if (reverse.textContent !== other) reverse.textContent = other;
+      reverse.disabled = depth === 0 || (arrived && playing);
+      play.disabled = stills && depth === route.depth;
+      const collapsed = collapsedPixels(view.cx, view.span, field.width, field.height);
+      if (!collapsed) dive.firstLoss = null;
+      else if (dive.firstLoss == null) dive.firstLoss = depth;
+      note.hidden = !collapsed || !stills && Math.abs(depth - dive.firstLoss) > 8;
+    }
+
+    function stopDiveMotion() {
+      cancelAnimationFrame(dive.raf);
+      dive.playing = false;
+      dive.flight = null;
+      dive.raf = null;
+    }
+
+    function exitDive(takeOver = false) {
+      if (!dive) return;
+      stopDiveMotion();
+      window.KX?.fieldGPU?.cancel();
+      dive = null;
+      divePanel.hidden = true;
+      diveButton.setAttribute('aria-expanded', 'false');
+      diveButton.textContent = 'Dive';
+      btnLink.title = 'Copy link to exact view';
+      if (takeOver) {
+        setView(view);
+        syncUrlHash();
+      }
+    }
+
+    function land(depth) {
+      stopDiveMotion();
+      dive.depth = Math.max(0, Math.min(dive.route.depth, depth));
+      if (dive.depth === 0) dive.direction = 1;
+      if (dive.depth === dive.route.depth) {
+        dive.direction = -1;
+        window.KX?.fieldGPU?.resetPlan?.('mandelbrot');
+      }
+      setView(diveView(dive.route, dive.depth), true);
+      updateDive();
+    }
+
+    function openDive(route, autoplay) {
+      exitDive();
+      setLocationsOpen(false);
+      dive = { route, depth: 0, direction: 1, stills: reduced.matches };
+      diveButton.setAttribute('aria-expanded', 'true');
+      diveButton.textContent = 'Exit';
+      btnLink.title = 'Copy link to this dive';
+      divePanel.hidden = false;
+      destination.value = route.key;
+      $('#dive-finish').href = encodeViewHash(route.target);
+      land(0);
+      syncUrlHash();
+      if (autoplay && !dive.stills) startFlight();
+    }
+
+    // Render complete, slightly wider frames ahead of the camera. Two
+    // adjacent images cover every intermediate view in either direction.
+    // Project both to the *same* span before blending. Never advance past
+    // the prepared interval, even if a render takes several refreshes.
+    function startFlight() {
+      const trip = dive;
+      trip.playing = true;
+      const gpu = window.KX?.fieldGPU;
+      const end = trip.direction > 0 ? trip.route.depth : 0;
+      const stride = 0.20;
+      const flight = {};
+      trip.flight = flight;
+      const current = () => dive === trip && trip.flight === flight;
+      let a, b, ready, pending = false, last, speed = 0;
+      const pool = [];
+      function prepare(depth) {
+        if (gpu.busy()) return;
+        const camera = diveView(trip.route, depth);
+        const scale = Math.min(1.25, Math.sqrt((lowEnd ? 280000 : 640000) / (width * height)));
+        const job = {
+          ...camera, dive: true, span: camera.span * Math.exp(stride),
+          w: Math.max(1, Math.round(width * scale)), h: Math.max(1, Math.round(height * scale)),
+        };
+        pending = true;
+        gpu.refine(job, fieldPalette(job.id), source => {
+          if (!current() || !source) return;
+          const image = pool.pop() || document.createElement('canvas');
+          if (image.width !== job.w || image.height !== job.h) {
+            image.width = job.w;
+            image.height = job.h;
+          }
+          image.getContext('2d', { alpha: false }).drawImage(source, 0, 0);
+          gpu.after(() => {
+            if (!current()) return;
+            ready = { depth, span: job.span, image };
+            pending = false;
+          });
+        });
+      }
+      function paint(frame) {
+        const ratio = frame.span / view.span;
+        ctx.drawImage(frame.image, (1 - ratio) * width / 2, (1 - ratio) * height / 2, width * ratio, height * ratio);
+      }
+      function tick(now) {
+        if (!current()) return;
+        trip.raf = requestAnimationFrame(tick);
+        const dt = Math.min(0.022, Math.max(0, (now - (last ?? now)) / 1000));
+        last = now;
+        if (!a && !pending && !ready) {
+          if (!settled()) return;
+          if (!gpu?.canRender({ ...view, ...gpuSize() })) {
+            trip.stills = true;
+            stopDiveMotion();
+            updateDive();
+            return;
+          }
+          stopWarming();
+          prepare(trip.depth);
+          return;
+        }
+        if (!a && ready) { a = ready; ready = null; }
+        if (!b && ready) { b = ready; ready = null; }
+        const tail = b || a;
+        if (tail && tail.depth !== end && !pending && !ready) {
+          const distance = Math.abs(end - tail.depth);
+          prepare(distance <= stride ? end : tail.depth + trip.direction * stride);
+        }
+        if (!b) return;
+        const distance = Math.abs(end - trip.depth);
+        const cruise = Math.min(3, 1.4 + Math.max(0, trip.depth - 4) * 0.7);
+        speed = Math.min(cruise, speed + dt * 3, Math.sqrt(5 * distance));
+        // Ease toward the last prepared view if the GPU falls behind.
+        const gap = Math.abs(b.depth - trip.depth);
+        if (!ready && b.depth !== end) speed = Math.min(speed, gap * 20);
+        const step = Math.min(0.05, speed * dt, gap);
+        trip.depth += trip.direction * step;
+        view = diveView(trip.route, trip.depth);
+        cached = { ...view, ...gpuSize(), gpu: true, preview: true, request };
+        cachedInField = true;
+        sizeField(false);
+        paint(a);
+        ctx.globalAlpha = Math.min(1, Math.abs((trip.depth - a.depth) / (b.depth - a.depth)));
+        paint(b);
+        ctx.globalAlpha = 1;
+        setShown(view, request);
+        notify();
+        if (Math.abs(trip.depth - b.depth) < 1e-9) {
+          if (b.depth === end) return land(end);
+          pool.push(a.image);
+          a = b;
+          b = null;
+        }
+      }
+      updateDive();
+      trip.raf = requestAnimationFrame(tick);
+    }
+
+    function toggleDive(back) {
+      if (dive.stills) {
+        const index = Math.round(dive.depth / dive.route.depth * 12) + (back ? -1 : 1);
+        land(index >= 12 ? dive.route.depth : index * dive.route.depth / 12);
+      } else if (!back && dive.playing) {
+        land(dive.depth);
+      } else {
+        if (back) {
+          if (!dive.playing && dive.depth === dive.route.depth) land(0);
+          else {
+            const next = -dive.direction;
+            land(dive.depth);
+            dive.direction = next;
+          }
+        }
+        startFlight();
+      }
+    }
+
+    if (divePanel) {
+      for (const route of DIVES) destination.add(new Option(route.name, route.key));
+      diveButton.onclick = () => {
+        if (dive) exitDive(true);
+        else { openDive(DIVES[0], true); play.focus({ preventScroll: true }); }
+      };
+      destination.onchange = () => openDive(DIVES[destination.selectedIndex], dive.playing);
+      play.onclick = () => toggleDive(false);
+      reverse.onclick = () => toggleDive(true);
+      depthBar.oninput = () => land(dive.route.depth * (depthBar.valueAsNumber / 1000));
+      $('#dive-finish').onclick = e => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        land(dive.route.depth);
+      };
+      $('#dive-exit').onclick = () => { exitDive(true); diveButton.focus({ preventScroll: true }); };
+      reduced.addEventListener('change', () => {
+        if (dive) { dive.stills = reduced.matches; land(dive.depth); }
+      });
+    }
+
+    function diveFromHash(hash) {
+      if (!divePanel) return false;
+      const route = DIVES.find(r => hash === '#dive=' + r.key);
+      if (!route) return false;
+      openDive(route, false);
+      return true;
+    }
+
     function updateUI(state) {
+      updateDive();
       if (!state.view) return;
       if (zoomHint && !zoomHint.hidden && (state.view.zoom !== 1 || panning)) zoomHint.hidden = true;
       if (selectEl && selectEl.value !== state.fractal.id) selectEl.value = state.fractal.id;
+      if (dive) return; // The dive has its own scale and hides the regular readout.
       if (statZoom) statZoom.textContent = formatZoom(state.view.zoom);
       if (statBackend) statBackend.textContent = state.backend;
       if (statTime) {
@@ -1821,6 +2101,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
     field.addEventListener('pointerdown', e => {
       if (e.button !== 0) return;
+      if (dive) exitDive(true);
       if (locationsPanel && !locationsPanel.hidden) setLocationsOpen(false);
       field.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1848,12 +2129,22 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       { passive: false }
     );
     window.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && dive) {
+        $('#dive-exit').click();
+        e.preventDefault();
+        return;
+      }
       if (e.key === 'Escape' && locationsPanel && !locationsPanel.hidden) {
         setLocationsOpen(false, true);
         e.preventDefault();
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (dive && e.key === ' ' && (e.target === document.body || e.target === depthBar)) {
+        e.preventDefault();
+        toggleDive(false);
+        return;
+      }
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -1878,6 +2169,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     window.addEventListener('pagehide', stopWarming);
     field.addEventListener('contextlost', () => {
       stopWarming();
+      if (dive) stopDiveMotion();
       fieldLost = true;
       request++;
       openingJob = null;
@@ -1893,6 +2185,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        if (dive) stopDiveMotion();
         stopWarming();
         clearTimeout(refineTimer);
         cancelAnimationFrame(moveFrame);
@@ -1910,6 +2203,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
     window.addEventListener('hashchange', () => {
       if (location.hash === lastSyncedHash) return;
+      if (diveFromHash(location.hash)) return;
       const decoded = decodeViewHash(location.hash);
       if (decoded) {
         lastSyncedHash = location.hash;
@@ -1920,6 +2214,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function getState() {
       return {
         index: idx,
+        dive: dive && { key: dive.route.key, playing: dive.playing, depth: dive.depth, direction: dive.direction },
         count: FRACTALS.length,
         fractal: FRACTALS[idx],
         view: view ? { ...view } : null,
@@ -1928,8 +2223,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         backend: lastBackend,
         wasmReady: Boolean(wasmModule && renderField._w),
         frameMs: lastFrameMs,
-        settled: Boolean(cached && !cached.preview && cached.request === request && !inFlight && !openingJob),
-        atMinZoom: Boolean(view && view.zoom <= MIN_ZOOM),
+        settled: !dive?.playing && settled(),
+        atMinZoom: Boolean(view && (view.zoom === MIN_ZOOM || view.zoom <= WHOLE_ZOOM)),
         atMaxZoom: Boolean(view && view.zoom >= MAX_ZOOM),
         renderSize: cached ? [cached.w, cached.h] : [0, 0],
       };
@@ -1941,10 +2236,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       });
     }
 
+    // Playback can start only once the launch view has settled.
+    function settled() {
+      return Boolean(cached && !cached.preview && cached.request === request && !inFlight && !openingJob);
+    }
+
     // Boot
     resize();
     const initialFromHash = decodeViewHash(location.hash);
-    if (initialFromHash) {
+    if (diveFromHash(location.hash)) {
+      lastSyncedHash = location.hash;
+    } else if (initialFromHash) {
       lastSyncedHash = location.hash;
       setView(initialFromHash);
     } else {
@@ -1960,7 +2262,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       move,
       reset: () => select(idx),
       getState,
-      settled: () => Boolean(cached && !cached.preview && cached.request === request && !inFlight && !openingJob),
+      settled: () => !dive?.playing && settled(),
       onChange: fn => {
         listeners.add(fn);
         fn(getState());

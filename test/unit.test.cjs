@@ -838,3 +838,39 @@ test('GPU fieldPlan bounds interior prefixes, resets survey/skips on reanchor, a
     }
   }
 });
+
+test('dive pixel collapse follows the binary64 spacing at the centre and the backing size', () => {
+  const { collapsedPixels } = codec;
+  // At -0.75 the binary64 spacing is 2^-53. Halfway rounds to
+  // the even centre, but the adjacent odd mantissa rounds away.
+  const half = 2 ** -54;
+  assert.equal(collapsedPixels(-0.75, 900 * half, 1440, 900), true);
+  assert.equal(collapsedPixels(-0.75, 901 * half, 1440, 900), false);
+  assert.equal(collapsedPixels(-0.75, 900 * half, 390, 844), false);
+  assert.equal(collapsedPixels(-0.75, 900 * half, 1170, 2532), true);
+  assert.equal(collapsedPixels(-0.75 + 2 ** -53, 900 * half, 1440, 900), false);
+  assert.equal(collapsedPixels(-1, 900 * half * 1.5, 1440, 900), true);
+  assert.equal(collapsedPixels(0, 1e-99, 1440, 900), false);
+});
+
+test('dive paths include the whole set and end at the original fixed-point presets', () => {
+  const { DIVES, diveView, decodeViewHash, encodeViewHash } = codec;
+  assert.equal(DIVES.length, 3);
+  for (const route of DIVES) {
+    const start = diveView(route, 0);
+    assert.ok(start.cx - start.span / 2 < -2 && start.cx + start.span / 2 > 0.47);
+    assert.equal(codec.diveMagnification(start.span), '1×');
+    assert.equal(decodeViewHash(encodeViewHash(start)).zoom, start.zoom);
+    assert.equal(decodeViewHash('#f=mandelbrot&z=0.001').zoom, codec.MIN_ZOOM);
+    const last = diveView(route, route.depth);
+    assert.deepEqual(last, codec.locationToView(codec.DEEP_LOCATIONS.find(l => l.name === route.name)));
+    let previous = start;
+    for (let i = 1; i < 101; i++) {
+      const next = diveView(route, route.depth * i / 100);
+      assert.ok(next.span < previous.span);
+      if (next.zoom > 1e5) assert.equal(next.fx, last.fx);
+      if (next.zoom > 1e5) assert.equal(next.fy, last.fy);
+      previous = next;
+    }
+  }
+});

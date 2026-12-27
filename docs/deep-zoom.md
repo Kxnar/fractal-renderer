@@ -1,5 +1,21 @@
 # Following a pixel to 10¹⁰⁰×
 
+## The dive
+
+[Open a dive](https://kxnar.github.io/fractal-renderer/#dive=period-148) and press **Play**, or click **Dive** in the viewer. Choose the Period-148 minibrot, the shorter Period-60 route or the Seahorse Valley spiral. The slider moves through equal ratios of magnification. **Link** shares the route, which always opens paused. Drag, pinch or scroll to take control, then use **Link** to share that exact view. With reduced motion or without a GPU, **Next** and **Back** move between stills.
+
+The dive starts with a span of 3.4 on the short edge so the Mandelbrot set fits. Its scale reads 1× there. Ordinary Mandelbrot links use the much narrower Seahorse Valley opening (span 0.005) as 1×. The two readouts differ by a factor of 680. The final centre and span are the same as the preset.
+
+### When two pixels become one number
+
+For a frame of width W and height H, the horizontal distance between adjacent samples is `step = span / min(W, H)`. The viewer uses the canvas backing dimensions, including the device pixel ratio and resolution cap. It shows the note when adding or subtracting that distance at the centre's real coordinate produces the centre again in binary64 arithmetic. This checks the neighbours directly, including halfway rounding and unequal gaps at powers of two.
+
+Near the minibrot the real coordinate is about −0.744. Adjacent binary64 numbers there are 2⁻⁵³ apart. Below half that spacing a one-pixel move rounds away. Increasing the number of pixels on the short edge brings that point closer. The renderer already uses fixed-point centres by then. [The unit test](../test/unit.test.cjs) checks both sides of the boundary.
+
+### How the camera waits
+
+The GPU draws overlapping views ahead of the camera. Each refresh projects the two surrounding frames to the same scale and blends them. The camera cannot leave that interval until another frame is ready. A late frame slows the dive without skipping scenery. Motion uses a bounded preview resolution and iteration budget. Stopping restores the usual survey and refinement. Landing discards the journey's cached orbit so the destination starts like a fresh link. The time-sliced survey can choose different iteration limits even on two direct opens. The [landing test](../test/browser.test.cjs) completes the survey in one pass on both sides and compares the resulting images byte for byte.
+
 ## Where the digits go
 
 The Seahorse Valley preset starts with a span of 0.005. At 10¹⁰⁰× on a 1,000-pixel short edge, the distance between samples is about 5 × 10⁻¹⁰⁶. Around −0.744, two consecutive JavaScript numbers are roughly 10⁻¹⁶ apart. Adding a pixel to the centre gives the centre back.
