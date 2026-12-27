@@ -32,25 +32,27 @@ function direct(kind,x0,y0,B=640n,steps){
   if(steps)steps.push(-1);
   return -1;
 }
+function reference(scene){
+  const fx=parse(scene.x),fy=parse(scene.y),kind=kinds.indexOf(scene.id),out=[],steps=[],stable=[],converged=[];
+  const nudge=BigInt(Math.round(scene.span/21600*S448));
+  for(const [a,b] of scene.points){
+    const x=fx+BigInt(Math.round(a*scene.span*S448)),y=fy+BigInt(Math.round(b*scene.span*S448));
+    const count=direct(kind,x,y,640n,steps);
+    const stored=+count.toFixed(6);
+    out.push(stored);
+    const agrees=[768n,1024n].every(bits=>+direct(kind,x,y,bits).toFixed(6)===stored);
+    converged.push(+agrees);
+    stable.push(+(agrees&&[[nudge,0n],[-nudge,0n],[0n,nudge],[0n,-nudge]].every(([p,q])=>{
+      const near=direct(kind,x+p,y+q);
+      return near<0?count<0:count>=0&&Math.abs(near-count)<.05;
+    })));
+  }
+  return {counts:out,steps,stable:stable.join(''),converged:converged.join('')};
+}
+module.exports={parse,direct,kinds,reference};
 if(!isMainThread){
-  parentPort.on('message',({i,scene})=>{
-    const fx=parse(scene.x),fy=parse(scene.y),kind=kinds.indexOf(scene.id),out=[],steps=[],stable=[],converged=[];
-    const nudge=BigInt(Math.round(scene.span/21600*S448));
-    for(const [a,b] of scene.points){
-      const x=fx+BigInt(Math.round(a*scene.span*S448)),y=fy+BigInt(Math.round(b*scene.span*S448));
-      const count=direct(kind,x,y,640n,steps);
-      const stored=+count.toFixed(6);
-      out.push(stored);
-      const agrees=[768n,1024n].every(bits=>+direct(kind,x,y,bits).toFixed(6)===stored);
-      converged.push(+agrees);
-      stable.push(+(agrees&&[[nudge,0n],[-nudge,0n],[0n,nudge],[0n,-nudge]].every(([p,q])=>{
-        const near=direct(kind,x+p,y+q);
-        return near<0?count<0:count>=0&&Math.abs(near-count)<.05;
-      })));
-    }
-    parentPort.postMessage({i,out,steps,stable:stable.join(''),converged:converged.join('')});
-  });
-}else{
+  parentPort.on('message',({i,scene})=>parentPort.postMessage({i,...reference(scene)}));
+}else if(require.main===module){
   const minis=[ // Nuclei found by period detection and Newton's method near the Seahorse fixture.
     ['period 60',-10.05,'-0.74421069271457817855009869127127382754846444611498700822759930347532068107835053596319817678455638214741676231760857747571257631851270512465','0.13160278035625949984443395967130086940108698646575074806861171863056152746596452341004948159207430520471525136827800806160842075464967500298'],
     ['period 81',-30.25,'-0.74421342708911739923780621991179572886656576530153921066491592536810917516169216898798117441998503065377150503288994809606220916030811275376','0.13160516077378030765516928507379094307453067633237580210856927880977814341294848321757799873234151642379052034599873116215421071682360444792'],
@@ -76,8 +78,8 @@ if(!isMainThread){
   for(let t=0;t<8;t++){
     const w=new Worker(__filename);
     const give=()=>{if(next<scenes.length){w.postMessage({i:next,scene:scenes[next]});next++}else w.terminate()};
-    w.on('message',({i,out,steps,stable,converged})=>{
-      scenes[i].counts=out;scenes[i].steps=steps;scenes[i].stable=stable;scenes[i].converged=converged;give();
+    w.on('message',({i,...result})=>{
+      Object.assign(scenes[i],result);give();
       if(--left===0){
         fs.writeFileSync(__dirname+'/truth.json','[\n'+scenes.map(s=>JSON.stringify(s)).join(',\n')+'\n]\n');
         console.log(scenes.length,'scenes,',scenes.length*N*N,'points');

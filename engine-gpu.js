@@ -195,7 +195,7 @@ function fieldPlan(kind){
 
   // Follow one pixel in doubles, the way the shader will. Returns the smooth count, or -1 when it
   // settles on a cycle, or -2 when neither happened by the limit. trace.steps counts the work.
-  function trace(s,ox,oy,limit){
+  function trace(s,ox,oy,limit,allowSkips=true){
     const {a,n:start,R}=s,tx=ox/R,ty=oy/R;
     let x=0,y=0,m=start,n=start,o=ref,re=o.re,im=o.im,last=o.last,steps=0;
     if(axis){x=a[0]*tx;y=(ty<0?a[4]:a[3])*ty}
@@ -226,14 +226,14 @@ function fieldPlan(kind){
         x=t;m++;n++;steps++;
       }
       const u=re[m],v=im[m],px=u+x,py=v+y,r=px*px+py*py;
-      if(r>=256){trace.steps=steps;return n+1-Math.log2(.5*Math.log(r))}
+      if(r>=256){trace.steps=steps;trace.escape=n;return n+1-Math.log2(.5*Math.log(r))}
       if(r<=x*x+y*y||m===last){
         if(m===last&&!o.escaped&&x*x+y*y<1e-4&&last<MAX_LIMIT)continue;
         x=px;y=py;m=0;
         if(o!==zero){o=zero;re=o.re;im=o.im;last=o.last}
         if((x-sx)*(x-sx)+(y-sy)*(y-sy)<=2**-40*r){trace.steps=steps;return -1}
         if(++turns===mark){sx=x;sy=y;mark*=2}
-        if(r<1e-9&&top>1){
+        if(allowSkips&&r<1e-9&&top>1){
           // Take the first step, then the longest skips allowed.
           const t=x*x-y*y+cx,q=2*x*y;
           y=(kind===4?-q:kind===3?Math.abs(q):q)+cy;x=t;
@@ -284,7 +284,7 @@ function fieldPlan(kind){
     if(next>limit||here===GRID&&2*next<limit)limit=next;
     return {limit,work:work/known,complete:here===GRID};
   }
-  const plan={kind,mandel,fold,TERMS,anchor,prefix,skips,trace,slot,survey,
+  const plan={kind,mandel,fold,TERMS,anchor,begin,prefix,skips,trace,slot,survey,
     get fx(){return fx},get fy(){return fy},get table(){return table},get tableVersion(){return tableVersion},get cap(){return cap},get top(){return top}};
   return plan;
 }
@@ -305,7 +305,7 @@ KX.fieldGPU=(()=>{
   // u[3] series radius as mantissa and exponent, exponent of the coefficients, iteration they land on
   // u[4] last index and offset of the reference orbit, the same for the critical orbit
   // u[5] offset and capacity of the skip table, its highest level, 1 when both orbits are one
-  // u[6..10] palette, u[11..16] series coefficients or, for folds, a 2x2 matrix
+  // u[6..10] palette (u[10].w is the retry tile size, zero for previews), u[11..16] series coefficients or, for folds, a 2x2 matrix
   const shared=`
     fn p2(e:i32)->f32{return bitcast<f32>((clamp(e,-127,127)+127)<<23u);}
     fn ex(v:vec2f)->i32{return ((bitcast<i32>(max(abs(v.x),abs(v.y)))>>23u)&255)-127;}
@@ -567,7 +567,7 @@ KX.fieldGPU=(()=>{
       return min(40.0,abs((n.x-c.x)+(n.y-c.y)));
     }
     fn field(pixel:vec2f)->vec3f{
-      var c:vec2f=counted(pixel);
+      var c:vec2f=central(pixel);
       if(c.x< -8.0){return paint(pixel,0.0,0.0,vec3f(0.0));}
       var slope:f32=0.0;var sides:f32=0.0;
       if(pixel.x>0.0){slope+=change(c,counted(pixel-vec2f(1.0,0.0)));sides+=1.0;}
@@ -592,7 +592,7 @@ KX.fieldGPU=(()=>{
   // Pixels of one neighbourhood can need very different numbers of steps. In a compute pass every lane that
   // has finished takes the next pixel, in blocks of 8x8, instead of waiting for the others.
   const queue=`
-    @group(0) @binding(2) var<storage,read_write> taken:atomic<u32>;
+    @group(0) @binding(2) var<storage,read_write> taken:array<atomic<u32>>;
     @group(0) @binding(3) var counts:texture_storage_2d<rg32float,write>;
     @compute @workgroup_size(64) fn compute(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
       let wide=(u32(u[0].x)+7u)/8u;
@@ -608,7 +608,7 @@ KX.fieldGPU=(()=>{
         if(!busy){
           var k=own;
           if(scaled){own+=64u*groups.x;}
-          else{k=atomicAdd(&taken,1u);}
+          else{k=atomicAdd(&taken[0],1u);}
           if(k>=total){break;}
           let block=k>>6u;
           pixel=vec2u((block%wide)*8u+(k&7u),u32(u[1].w)+(block/wide)*8u+((k>>3u)&7u));
@@ -618,6 +618,14 @@ KX.fieldGPU=(()=>{
         }
         if(!advance()){
           textureStore(counts,pixel,vec4f(result,0.0,1.0));
+          // Keep the longest escape per tile. The low bytes break ties
+          // deterministically and identify the pixel without a frame readback.
+          if(u[10].w>0.0 && result.x>=u[3].w+48.0){
+            let tile=u32(u[10].w);
+            let cell=(pixel.y/tile)*64u+pixel.x/tile;
+            let pos=((pixel.y%tile)<<8u)|(pixel.x%tile);
+            atomicMax(&taken[1u+cell],(u32(result.x)<<16u)|pos);
+          }
           busy=false;
         }
       }
@@ -654,7 +662,8 @@ KX.fieldGPU=(()=>{
     ]});
     const shadeLayout=device.createBindGroupLayout({entries:[
       {binding:0,visibility:GPUShaderStage.FRAGMENT,buffer:{}},
-      {binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'unfilterable-float'}}
+      {binding:1,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:'unfilterable-float'}},
+      {binding:2,visibility:GPUShaderStage.FRAGMENT,buffer:{type:'read-only-storage'}}
     ]});
     const pipelines={};
     function prepare(id){
@@ -663,7 +672,22 @@ KX.fieldGPU=(()=>{
         const module=device.createShaderModule({code:`
           @group(0) @binding(0) var<uniform> u:array<vec4f,${SLOTS}>;
           ${id==='shade'?`@group(0) @binding(1) var counts:texture_2d<f32>;
-          fn counted(p:vec2f)->vec2f{return textureLoad(counts,vec2i(p),0).xy;}`:
+          @group(0) @binding(2) var<storage,read> patches:array<vec2u>;
+          fn counted(p:vec2f)->vec2f{return textureLoad(counts,vec2i(p),0).xy;}
+          // Neighbour reads always see the original field. Only the pixel
+          // actually retraced may change colour.
+          fn central(p:vec2f)->vec2f{
+            if(u[10].w>0.0){
+              let tile=u32(u[10].w);
+              let xy=vec2u(p);
+              let fix=patches[(xy.y/tile)*64u+xy.x/tile];
+              let pos=((xy.y%tile)<<8u)|(xy.x%tile);
+              if(fix.x!=0u && (fix.x&65535u)==pos){
+                return vec2f(f32(fix.x>>16u),bitcast<f32>(fix.y));
+              }
+            }
+            return counted(p);
+          }`:
           `@group(0) @binding(1) var<storage,read> data:array<vec4f>;
           fn at(i:i32)->vec4f{return data[i];}`}
           ${body(id)}
@@ -685,8 +709,55 @@ KX.fieldGPU=(()=>{
         pipelines[id].ready=pipeline;
       })());
     }
-    // The next pixel nobody has taken yet.
-    const taken=device.createBuffer({size:4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+    // During counting, one queue cursor and up to 64 x 64 candidates.
+    // During shading the same allocation holds one patch per tile.
+    const cells=64*64;
+    const taken=device.createBuffer({size:8*cells,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC});
+    async function correct(job,state,current){
+      const tile=data[43],limit=data[2],{plan,ox,oy,step}=state;
+      const buffer=device.createBuffer({label:'escape candidates',size:4*cells,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+      const encoder=device.createCommandEncoder();
+      encoder.copyBufferToBuffer(taken,4,buffer,0,4*cells);
+      device.queue.submit([encoder.finish()]);
+      let candidates;
+      try{
+        await buffer.mapAsync(GPUMapMode.READ);
+        if(!current())return;
+        candidates=new Uint32Array(buffer.getMappedRange().slice(0));
+      }finally{buffer.destroy()}
+
+      const patches=new Uint32Array(2*cells),fraction=new Float32Array(patches.buffer);
+      const order=[];
+      for(let k=0;k<cells;k++)if(candidates[k])order.push(k);
+      order.sort((a,b)=>candidates[b]-candidates[a]);
+      // Start over from the camera delta in doubles, without the approximate
+      // series prefix. Keep the original answer on timeout or cycle detection.
+      const seed=plan.begin(1);
+      let remaining=524288,batch=0;
+      for(const k of order.slice(0,Math.min(1024,Math.floor(job.w*job.h/8)))){
+        const pos=candidates[k]&65535;
+        const x=(k%64)*tile+(pos&255),y=(k>>6)*tile+(pos>>8);
+        const dx=ox+(x-job.w/2)*step,dy=oy+(y-job.h/2)*step;
+        const count=plan.trace(seed,dx,dy,Math.min(limit,remaining),false);
+        remaining-=plan.trace.steps;
+        if(count>=0&&plan.trace.escape<limit){
+          patches[2*k]=(plan.trace.escape<<16)|pos;
+          fraction[2*k+1]=count-plan.trace.escape;
+        }
+        if(remaining<=seed.n)break;
+        // Let input cancel a deep refinement between chunks of CPU work.
+        batch+=plan.trace.steps;
+        if(batch>=65536){
+          await new Promise(resolve=>setTimeout(resolve));
+          if(!current())return;
+          batch=0;
+        }
+      }
+      device.queue.writeBuffer(taken,0,patches);
+      const shade=device.createCommandEncoder();
+      pass(shade,'shade',shadeGroup);
+      device.queue.submit([shade.finish()]);
+    }
     let storage,group,counts,shadeGroup,countGroup;
     function reserve(size){
       storage?.destroy();
@@ -731,7 +802,7 @@ KX.fieldGPU=(()=>{
       device.queue.onSubmittedWorkDone().catch(()=>fail(target));
       return true;
     }
-    return {target,prepare,save,restore,cancel,asyncCompile:true,previewMs:14,ready:id=>pipelines[id]?.ready,limit:device.limits.maxTextureDimension2D,
+    return {target,prepare,save,restore,cancel,correct,asyncCompile:true,previewMs:14,ready:id=>pipelines[id]?.ready,limit:device.limits.maxTextureDimension2D,
       reserve:texels=>reserve(texels*16),
       upload(texel,values){device.queue.writeBuffer(storage,texel*16,values)},
       release(){
@@ -748,14 +819,14 @@ KX.fieldGPU=(()=>{
             counts=device.createTexture({size:[width,height],format:'rg32float',
               usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING});
             shadeGroup=device.createBindGroup({layout:shadeLayout,
-              entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:counts.createView()}]});
+              entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:counts.createView()},{binding:2,resource:{buffer:taken}}]});
             countGroup=null;
           }
           countGroup||=device.createBindGroup({layout:countLayout,entries:[{binding:0,resource:{buffer:uniform}},
             {binding:1,resource:{buffer:storage}},{binding:2,resource:{buffer:taken}},{binding:3,resource:counts.createView()}]});
           const blocks=Math.ceil(width/8)*Math.ceil((rows[1]-rows[0])/8);
           data[7]=rows[0];data[11]=64*blocks;
-          device.queue.writeBuffer(taken,0,new Uint32Array(1));
+          encoder.clearBuffer(taken,0,data[43]&&!rows[0]?4*(cells+1):4);
           const p=encoder.beginComputePass();
           p.setPipeline(pipelines[id].ready);p.setBindGroup(0,countGroup);
           p.dispatchWorkgroups(Math.min(data[3]&&data[14]<-40?65535:512,blocks));p.end();
@@ -795,7 +866,7 @@ KX.fieldGPU=(()=>{
         uniform vec4 u[${SLOTS}];
         uniform sampler2D data;
         out vec4 outColor;
-        ${id==='shade'?'vec2 counted(vec2 p){return texelFetch(data,ivec2(p),0).xy;}':
+        ${id==='shade'?'vec2 counted(vec2 p){return texelFetch(data,ivec2(p),0).xy;} vec2 central(vec2 p){return counted(p);}':
           `vec4 at(int i){return texelFetch(data,ivec2(i&${ROW-1},i>>${Math.log2(ROW)}),0);}`}
         ${glsl(body(id))}
         void main(){
@@ -990,7 +1061,8 @@ KX.fieldGPU=(()=>{
   // Returns the program and the mean number of steps per pixel, or nothing if this is not possible yet.
   function setup(job,palette,budget){
     const {id,w,h,cx,cy,span}=job,kind=ids.indexOf(id),name=programId(id);
-    let work=12,complete=true;
+    let work=12,complete=true,retry;
+    data[43]=0;
       const step=span/Math.min(w,h);
       data[0]=w;data[1]=h;data[27]=1;
       data[8]=cx;data[9]=cy;data[10]=step;
@@ -1007,6 +1079,7 @@ KX.fieldGPU=(()=>{
         const survey=openingSurvey(kind,job)||plan.survey(s,w,h,step,ox,oy,budget);
         ({work,complete}=survey);
         transfer(plan,R);
+        retry={plan,step,ox,oy};
         const re=Math.floor(Math.log2(R)),{limit}=survey;
         let peak=0;
         for(const v of s.a)peak=Math.max(peak,Math.abs(v));
@@ -1019,7 +1092,7 @@ KX.fieldGPU=(()=>{
         for(let i=0;i<s.a.length;i++)data[44+i]=s.a[i]/2**e;
         if(kind===3)data[49]=plan.fy===0n?1:0;
       }
-    return {name,work,complete};
+    return {name,work,complete,retry};
   }
   // Pacing. rate is the measured number of steps per millisecond of each program, so that a frame can be
   // sized before it is drawn. The GPU also has to draw the page, so no submission should take long.
@@ -1109,11 +1182,18 @@ KX.fieldGPU=(()=>{
         else if(pixels<=2100000&&steps<=320000000)floor=Math.ceil(job.h/16)*8;
         else if(pixels<=2100000&&steps<=1200000000)floor=Math.ceil(job.h/32)*8;
       }
+      // A tile offset must fit in two bytes. Previews never wait for a readback.
+      const tile=Math.max(2,Math.ceil(Math.max(job.w,job.h)/64));
+      if(backend.correct&&tile<=256&&data[2]>data[15]+48)data[43]=tile;
       let previous;
       for(let y=0;y<job.h;){
         const rows=Math.min(job.h-y,Math.max(floor,Math.floor(PIECE*(rate[name]||row*job.h/PIECE/8)/row/8)*8));
-        const sent=submit(name,[y,y+rows],y+rows===job.h,rows*row);
+        const sent=submit(name,[y,y+rows],!data[43]&&y+rows===job.h,rows*row);
         if(y+rows===job.h){
+          if(data[43]){
+            await backend.correct(job,state.retry,current);
+            if(!current())return;
+          }
           if(job.reusable)backend.save?.(job);
           return done(backend.target);
         }

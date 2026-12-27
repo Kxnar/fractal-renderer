@@ -38,7 +38,7 @@ On the laptop's integrated GPU, one 60-frame 1920×1080 wheel zoom from each of 
 
 The viewer round-trips deep coordinates exactly. Orbit arithmetic can still lose accuracy near sensitive boundaries. An [independent BigInt program](test/make-truth.cjs) directly iterates 16,896 points across 66 scenes at three precisions. Two points failed to converge across precisions.
 
-JavaScript, scalar and SIMD WebAssembly, WebGPU and WebGL2 each matched **12,511 of 12,511 stable points** within 0.05 smooth iterations. Across all 16,894 converged points, WebGPU matched 15,556. The GPU is a visual approximation. [How perturbation works, what counts as stable and the full scores](docs/deep-zoom.md)
+JavaScript, scalar and SIMD WebAssembly, WebGPU and WebGL2 each matched **12,511 of 12,511 stable points** within 0.05 smooth iterations. Across all 16,894 converged points, [settled WebGPU matched 16,160 and previews matched 15,556](docs/sensitive-pixels.md). The GPU is a visual approximation. [How perturbation works, what counts as stable and the full scores](docs/deep-zoom.md)
 
 The five escape-time maps can use WebGPU, WebGL2 or CPU workers. Deep Newton and the three geometric fractals use the CPU.
 
