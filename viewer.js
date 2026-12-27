@@ -79,7 +79,7 @@ const DEEP_LOCATIONS = [
   },
 ];
 
-const FRACTAL_BY_ID = Object.fromEntries(FRACTALS.map(f => [f.id, f]));
+const FRACTAL_BY_ID = Object.assign(Object.create(null), Object.fromEntries(FRACTALS.map(f => [f.id, f])));
 const MIN_ZOOM = 0.42;
 const MAX_ZOOM = 1e100;
 const FIXED_BITS = 448n;
@@ -105,6 +105,11 @@ function decimalToFixed(str) {
   const s = String(str).trim();
   const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(s);
   if (!match) return null;
+  // Bound exponentiation before constructing powers of ten. A value that
+  // underflows a double is also much smaller than one fixed-point unit.
+  const approximate = Number(s);
+  if (!Number.isFinite(approximate)) return null;
+  if (approximate === 0) return 0n;
   const neg = match[1] === '-';
   const intPart = match[2] || '0';
   const fracPart = match[3] ?? match[4] ?? '';
@@ -206,6 +211,7 @@ function decodeViewHash(hash) {
     const fx = decimalToFixed(xRaw);
     const fy = decimalToFixed(yRaw);
     if (fx === null || fy === null) return null;
+    if (!Number.isFinite(Number(fx)) || !Number.isFinite(Number(fy))) return null;
     return { id: spec.id, fx, fy, cx: Number(fx) / S448, cy: Number(fy) / S448, span, zoom };
   }
   const cx = Number(xRaw);
