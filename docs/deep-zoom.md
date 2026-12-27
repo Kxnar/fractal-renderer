@@ -1,92 +1,55 @@
-# How Deep Zoom Works in This Renderer
+# Following a pixel to 10¹⁰⁰×
 
-Standard 64-bit floating-point numbers stop resolving distinct pixels around `10^15×` magnification, and 32-bit GPU floats run out near `512×`. This renderer zooms nine fractals to `10^100×` across both GPU and CPU by combining a high-precision 448-fractional-bit reference orbit with perturbation arithmetic, rebasing, series/Jacobian prefixes, bilinear skip tables, an adaptive probe-based iteration limit, and band-limited shading.
+## Where the digits go
 
----
+The Seahorse Valley preset starts with a span of 0.005. At 10¹⁰⁰× on a 1,000-pixel short edge, the distance between samples is about 5 × 10⁻¹⁰⁶. Around −0.744, two consecutive JavaScript numbers are roughly 10⁻¹⁶ apart. Adding a pixel to the centre gives the centre back.
 
-## 1. Why direct floating point runs out
+[The viewer](../viewer.js) switches to fixed-point centres above 100,000× for the escape maps and Newton, and above 12× for the geometric fractals. A coordinate is an integer divided by 2⁴⁴⁸. That leaves about 98 bits below the pixel spacing in the example. The zoom factor and pixel offsets still use floating point. Saving a link serialises enough decimal places to recover both centre integers exactly.
 
-An IEEE-754 `float64` (`Number` in JavaScript) stores 53 bits of significand; near `|c| = 1`, one ULP is `2^-52 ≈ 2.22 × 10^-16`. On a 1000-pixel screen near `c = -0.744 + 0.132i`, adjacent pixels fall below half a ULP around span `10^-13` and collapse into flat blocks.
+JavaScript uses BigInt. [The WASM code](../kernels/fp512.h) uses sixteen 32-bit limbs, including 448 fractional bits. A carry dropped while squaring can corrupt the reference for much of the image. The regression suite exercises a centre of −2 + 2⁻⁸⁰, long runs of set bits, and 385 orbits against BigInt.
 
-On the GPU, `float32` has 24 bits of significand (`2^-23 ≈ 1.19 × 10^-7`), so direct `float32` loses pixel precision near `512×`. Even for shallow views, direct `float32` accumulation (such as the shallow GPU Newton pass) is a visual approximation rather than a bit-exact match to direct high-precision arithmetic on sensitive boundary pixels.
+## One orbit, many offsets
 
----
-
-## 2. Fixed-point reference orbit
-
-Deep cameras store the viewport centre `(fx, fy)` in fixed-point with **448 fractional bits** (`448 × log10(2) ≈ 134.86` decimal digits):
-
-- In JavaScript (`engine.js`, `engine-gpu.js`, `viewer.js`): signed `BigInt` scaled by `2^448`.
-- In WebAssembly (`kernels/fp512.h`, `compute_deep_orbit`): signed 512-bit two's-complement integers stored as sixteen 32-bit limbs (64 integer/sign bits and 448 fractional bits).
-
-At `10^100×` in Seahorse Valley (initial span `0.005`, 1000 px wide), pixel spacing is `~5 × 10^-106`, requiring ~350 fractional bits and leaving ~98 spare fractional bits below pixel spacing. That prevents adjacent camera coordinates from colliding at `10^100×`, though coordinate precision alone does not bound chaotic roundoff growth across arbitrarily long orbits.
-
-The engine computes one high-precision reference orbit `Z_0, Z_1, …, Z_N` at the viewport anchor (plus a second critical orbit starting at `0` for Julia and Dendrite sets), then evaluates every pixel relative to that reference.
-
----
-
-## 3. Perturbation, rebasing, and cancellation retries
-
-Writing `c = C + δc` and `z_n = Z_n + δz_n` for `z_{n+1} = z_n^2 + c` subtracts out the large anchor terms:
+For the Mandelbrot set, choose a centre C and compute its high-precision reference orbit Z. A nearby pixel uses c = C + δc and z = Z + δz. Subtracting the two quadratic recurrences gives an exact algebraic identity.
 
 ```
-δz_{n+1} = (2 Z_n + δz_n) δz_n + δc
+δz[n+1] = (2 Z[n] + δz[n]) δz[n] + δc
 ```
 
-A worked example: if `Z_1 = 0.25` and `δc = 10^-40`, direct `float64` rounds `C + δc` back to `C`, whereas perturbation gives `δz_1 = 10^-40` and `δz_2 = (2(0.25) + 10^-40)(10^-40) + 10^-40 = 1.5 × 10^-40`. (A near-cancelling step such as `2(-0.5)·δc + δc` still loses significance in finite floating point.)
+For C = ¼ and δc = 10⁻⁴⁰, the first offset is 10⁻⁴⁰. The second is about 1.5 × 10⁻⁴⁰. Both fit in a double even though adding either to the centre would lose it. Julia and Dendrite start with a pixel offset and hold c fixed. Tricorn conjugates the square. Burning Ship tracks the change across the absolute-value fold, where a derivative from the wrong side would give the wrong sign.
 
-For folded maps (`tricorn` conjugates `2xy → -2xy`; `burning-ship` folds `2xy → |2xy|`), `engine.js`, `engine-gpu.js`, and `kernels/perturbation.h` expand `d = 2(uy + vx + xy)` and fold relative to the sign of `p = 2uv` so small perturbations survive without catastrophic cancellation.
+When the reconstructed orbit is closer to zero than to its reference, the renderer can restart the offset from zero. Julia and Dendrite need a separate reference orbit starting at zero. Each CPU worker maintains its own references. Rebasing cannot recover digits already lost to cancellation. The CPU retries suspect cancellations in fixed point and handles the real exterior near −2 with a local offset. The tests include real-axis interiors, nearby off-axis controls and the exact Mandelbrot orbit at c = i.
 
-Whenever `|Z_m + δz|^2 < |δz|^2` or `m` reaches the end of the reference orbit, the pixel **rebases** to the critical orbit (`δz ← Z_m + δz`, `m ← 0`). On the CPU path, severe near-axis cancellations or norm collapses (`|z|^2 < 10^-20 |δz|^2`) are retried directly from the 448-bit camera coordinate plus pixel displacement (and exact real-axis exterior tips `−3 ≤ c < −2` use a local positive delta around `−2`) so analytical interiors like `[−2, 1/4]` do not falsely escape.
+## Skipping work and choosing a limit
 
----
+[WASM](../kernels/perturbation.h) can skip a common prefix using a degree-six series. [The GPU planner](../engine-gpu.js) builds up to twelve terms in JavaScript. For folded maps it uses real matrices and checks the fold. Linear maps over powers of two let a pixel jump ahead while its offset lies inside the map's validity radius. Local error estimates for omitted terms cannot bound accumulated rounding over an arbitrary orbit. GPU shaders carry small offsets with a separate exponent to reach below float32 range.
 
-## 4. Series prefixes, return maps, and GPU float32 exponent scaling
+A 32×18 survey estimates how long the escaping points need. The target is four times their 99th percentile, with a minimum of 200. Round up to a power of √2, then to an integer, and cap at 50,000. A previous limit between the new value and twice that value can be reused. The GPU can spread the survey over previews and has cached surveys for common opening views.
 
-To skip hundreds of shared initial steps safely across a deep viewport of radius `R`:
+The colour pass uses the mean absolute count difference to available horizontal and vertical neighbours, capped at 40 per neighbour. It attenuates each palette wave by `exp(−0.175 × (slope × frequency)²)`. This reduces aliasing on fine filaments. Computing and reading neighbouring counts adds CPU work even when pixels escape quickly. [The reference implementation](../test/shade-reference.cjs) specifies the palette and limit rules.
 
-- **GPU (`engine-gpu.js`)**: builds a 12-term complex series prefix (or a 2×2 Jacobian with one-sided vertical derivatives across the real axis for Burning Ship) plus a power-of-two bilinear skip table with validity radii, reused conservatively across up to eight octaves of zoom. Because `float32` underflows below `2^-126` (far above `10^-100`), GPU pixels carry an explicit integer exponent whenever `|δz| < 2^-40` (`creep` / `advx`) and switch back to plain `float32` once perturbations grow into normal range.
-- **CPU (`kernels/perturbation.h`)**: builds a bounded degree-6 complex series prefix and composes power-of-two linear return maps around repeated critical visits, cached per worker across strips of a frame. Local truncation bounds track the omitted nonlinear remainder, not floating-point roundoff along arbitrary chaotic orbits.
+## Which code draws a frame
 
----
+WebGPU computes escape counts into an RG32Float texture and shades them in a second pass. WebGL2 uses fragment shaders. Motion can reduce source resolution. Once input stops, the viewer finishes the survey and draws in bands. A failed WebGL allocation is tested by injecting an invalid texture size and checking that a CPU frame appears.
 
-## 5. Adaptive iteration limit and band-limited shading
+The CPU can distribute interleaved strips to up to eight WASM SIMD workers via transferable buffers. It also runs with a single worker or plain JavaScript. Opening from disk skips the WASM fetch. Tree runs in JavaScript, and deep Fern and Sierpiński share JavaScript traversal across CPU modes.
 
-A fixed `100 + 18·log2(zoom)` iteration cap truncates escaping orbits on dense deep regions (previously painting 12.48% of pixels falsely black on average across the 66 truth scenes). Both GPU and CPU now probe a `32×18` grid (with cached exact surveys for opening views at common aspect ratios on GPU, and off-UI-thread worker surveys on CPU) and set:
+Newton solves z³ = 1 separately. The shallow GPU shader requires both a zoom of at most 512× and enough float32 spacing. Other views go to the CPU. A pole or an exhausted iteration budget leaves the pixel untinted. Tests compare CPU basin colours to direct 448-bit iteration and check the pole, a timeout and a known root on each available GPU API.
 
-```
-limit = clamp(ceil_sqrt2(max(200, 4 * p99_escaped)), 200, 50000)
-```
+## What the accuracy test measures
 
-with hysteresis so neighbouring frames keep stable contrast.
+[The oracle](../test/make-truth.cjs) imports fixtures and iterates each point directly with BigInt. It uses no renderer code, perturbation, series or skip table. The shared conventions are the 448-bit input grid, binary64 Julia constants and sample offsets, a squared escape radius of 256 and the smoothing formula. Fixture decimals are truncated onto the grid. The viewer rounds input decimals.
 
-To eliminate single-sample aliasing where escape counts vary rapidly across adjacent pixels, both the GPU shading pass (`engine-gpu.js`) and CPU WASM shading pass (`kernels/shading.h`) implement the shared contract in `test/shade-reference.cjs`: computing local count slope from 4-connected neighbours and fading each colour cosine harmonic by `exp(-slope * freq)` alongside smooth density darkening.
+Run `node test/make-truth.cjs` to regenerate [the corpus](../test/truth.json). Each of 66 views has 256 jittered points. The file stores the first escape iteration and the smoothed count at 640 fractional bits. A −1 means no escape through 20,000 steps. This finite horizon cannot prove membership.
 
----
+* **Convergence** requires the smoothed result to agree to six decimal places at 640, 768 and 1,024 fractional bits. Burning Ship scene 6, samples 152 and 153 (zero-based), failed. Both are excluded from all scores.
+* **Stability** also requires that shifting by 1/20 of a 1080p pixel in each of four axial directions preserves non-escape or changes the count by less than 0.05. This leaves 12,511 stable points out of 16,894 converged ones.
+* **Agreement** requires the same non-escape classification or a smooth count within 0.05. The unit tests use the production CPU survey and point evaluators. They separately recheck one raw escape iteration per scene at 768 bits. The GPU tests inject sample coordinates and encode counts in RGB at 1/256-step resolution. They require the requested API on the actual canvas. An unavailable API can be skipped.
 
-## 6. Worker pool and GPU fallback
+On the recorded Linux run, JS, scalar and vectorised WASM, WebGPU and WebGL2 each matched all 12,511 stable points. Across all converged points, JS matched 16,679, scalar WASM 16,545, WebGPU 15,556 and WebGL2 15,555. These figures describe sampled escape counts. Sensitive boundary pixels can differ, especially with float32. Separate tests compare WASM shading to the colour reference within one RGB level per channel and compare serial and shuffled strip output byte for byte.
 
-- **GPU path (`engine-gpu.js` + `viewer.js`)**: prefers WebGPU compute (`@workgroup_size(64)`, writing smooth counts to an `rg32float` texture followed by a fragment shading pass) and falls back to WebGL2 fragment passes from the same translated shader source. Settled frames refine in bounded bands; motion frames adapt scale to hold 60 fps. Allocation, upload, framebuffer, fence, and device-loss faults reject the frame and fall back cleanly to CPU; hiding the tab or closing cancels GPU work and releases textures.
-- **CPU path (`viewer.js` + `engine.js` + `kernels/`)**: runs without `SharedArrayBuffer` (working from static hosts and `file://`). Large frames survey on the primary worker and distribute interleaved horizontal strips dynamically across up to `min(8, hardwareConcurrency / 2)` WASM SIMD128 workers, reusing transferred `ArrayBuffer`s. Plain JS workers act as the final fallback (and run automatically on `file://` without triggering a failed WASM fetch).
+## Measuring the cost of colour
 
----
+The opening Julia and Dendrite comparison used single-threaded Node 26.14.0 and the WASM binaries at `d57b80f` and `a022566` on the [benchmark machine](../bench/results.md). Both rendered 640×360 full frames centred on zero at 1×. The benchmark computed each survey once before timing, supplied its limit to the current engine and replaced the old zoom-based loop bound with the same limit plus two steps to match the current shallow kernel. The limits were 725 for Julia and 2,048 for Dendrite.
 
-## 7. Oracle and verification
-
-The ground-truth corpus (`test/truth.json`) is generated independently of the renderer by `test/make-truth.cjs`:
-
-```bash
-node test/make-truth.cjs
-```
-
-`test/make-truth.cjs` evaluates 66 scenes (256 jittered points each = 16,896 samples) via direct fixed-point BigInt iteration up to 20,000 steps at 640, 768, and 1,024 fractional bits, marking each sample's sub-pixel stability (`stable`) and cross-precision convergence (`converged`). Two samples in opening Burning Ship (scene 6, samples 152 and 153) disagree across precisions and are excluded from all totals (`16,894` converged samples, `12,511` stable samples).
-
-The test suites (`npm run test:unit`, `npm run test:browser`) verify:
-
-- **All backends against `test/truth.json`**: JS, scalar WASM, 8-lane SIMD WASM (`test/unit.test.cjs`), and WebGPU + WebGL2 (`test/browser.test.cjs`, skipping only if a GPU API is unavailable in CI) must match all `12,511 / 12,511` stable samples across all 66 scenes within `0.05` smooth iterations.
-- **Fixed-point carry & orbit tests**: 512-bit carry regression (`-2 + 2^-80`), 385 reference orbits, and clang-compiled static helper fuzzing (`u480_sqr`, `u480_mul`, `fp512_add`, `add_displacement`).
-- **Newton basins**: direct 448-bit convergence checks from `10^4×` to `10^100×`, verifying poles and exhausted pixels remain untinted.
-- **Real-axis rebasing invariants**: exact `[−2, 1/4]` interior and `c = i` checks at `2^-36` and `2^-300` spacing plus sub-ULP off-axis controls.
-- **Rendered band-limited shading**: WASM `shade_counts_bl` verified within `1/255` of `test/shade-reference.cjs` across all five escape-time palettes.
-- **GPU planner & recovery**: bounded interior prefixes, same-scale reanchor resets, cached opening survey checks, Barnsley Fern switch without `prepare()` loops, and failed WebGL texture allocation recovering cleanly on CPU.
-- **Interactive invariants**: zero zoom-out black borders, monotonic zoom reversals, zero drag partial frames on phone viewports, `Shift+Arrow` pan, `Shift+Equal` (`+`) zoom, and zero page/console/fetch errors on `file://`.
+After four warm-ups, 15 rounds alternated which engine ran first. The one-minute load was 22.45 at both ends of this locked run. Julia went from 22.06 ms (IQR 0.68) to 39.45 ms (IQR 2.93). Dendrite went from 33.99 ms (IQR 9.26) to 52.15 ms (IQR 12.11). These are whole-frame medians. The kernels also changed their interior tests, so the comparison cannot isolate the cost of shading alone.

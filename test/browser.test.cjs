@@ -503,13 +503,16 @@ test('loads and renders directly from file:// with zero page, console, or fetch 
     const fileUrl = pathToFileURL(path.join(ROOT, 'index.html')).href;
     await page.goto(fileUrl);
     await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), { timeout: 20000 });
-    await page.evaluate(() => window.FractalViewer.select('mandelbrot'));
+    await page.click('#btn-locations');
+    await page.click('button.loc-btn:has-text("Period-148 minibrot")');
     await page.waitForFunction(
-      () => window.FractalViewer.settled() && window.FractalViewer.getState().fractal.id === 'mandelbrot',
-      { timeout: 20000 }
+      () => window.FractalViewer.settled() && window.FractalViewer.getState().view.zoom === 1.6e91,
+      null,
+      { timeout: 30000 }
     );
     const state = await page.evaluate(() => window.FractalViewer.getState());
     assert.equal(state.fractal.id, 'mandelbrot');
+    assert.equal(state.wasmReady, false);
     assert.ok(state.renderSize[0] > 0 && state.renderSize[1] > 0);
     assert.deepEqual(errors, [], `page errors on file://: ${errors.join('; ')}`);
     assert.deepEqual(consoleErrors, [], `console errors on file://: ${consoleErrors.join('; ')}`);

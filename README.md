@@ -1,108 +1,52 @@
 # Fractal Renderer
 
-At `10^100×` magnification, adjacent pixels round to the exact same IEEE-754 `float64`. This zero-dependency browser renderer zooms nine fractals down to `10^100×` by computing a 448-fractional-bit reference orbit (512-bit fixed-point in C/WebAssembly) and tracking nearby pixels as small perturbation offsets on both GPU and CPU, falling back automatically through **WebGPU → WebGL2 → WebAssembly SIMD128 workers → plain JavaScript**.
+Explore nine fractals in your browser, from a branching fern to a miniature Mandelbrot set buried in Seahorse Valley. At **10¹⁰⁰×**, adjacent pixels there round to the same double. The renderer keeps 448 fractional bits for the centre and tracks small offsets from a shared reference orbit.
 
-```bash
+```sh
 python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000), or jump directly to Seahorse Valley at `10^96×`:
+[Open the viewer](http://127.0.0.1:8000/) or [jump to the image below](http://127.0.0.1:8000/#f=mandelbrot&z=1.6e91&x=-0.74421342708911770972534020038299494799651435442761796177712487795435126346555871225104043221871607330692680866624191290553466857299091303186&y=0.13160516077378025895774639906187969950110035797817679104474842514182878132610781675659969828244279807969819714199091015122982860899837560115). You can also open `index.html` directly. Disk mode skips WebAssembly and uses the GPU or JavaScript. No build or package install is needed.
 
-```text
-http://127.0.0.1:8000/#f=mandelbrot&z=1e+96&x=-0.7442134270891177097253402003829949479965143544243385935171712520323742463877803347334864890973344435359265898584191263624303177237&y=0.1316051607737802589577463990618796995011003579780285624017947161279777387236011536758642560286434431146348022426934552356661721975
-```
+![A dark miniature Mandelbrot set surrounded by radiating gold and violet filaments in Seahorse Valley](docs/images/period-148.png)
 
-You can also open `index.html` directly from disk (`file://`); on `file://`, WebAssembly loading is skipped so browsers log zero fetch errors and rendering uses WebGPU/WebGL2 with plain JS workers as fallback.
+**Locations → Period-148 minibrot** · 1.6 × 10⁹¹ magnification · WebGPU
 
-![Seahorse Valley at 1e96 magnification](docs/images/deep-zoom-1e96.png)
+Scroll or pinch to zoom, drag to pan, and use **Link** to save the exact centre and scale. **PNG** saves the canvas. The arrow keys switch fractals, Shift + arrows pan, and 0 resets the view.
 
-*Seahorse Valley at `1.00×10^96` magnification rendered with 448-bit fixed-point reference orbit and perturbation.*
+## How much work can eight workers share?
 
-![Fractal Renderer showing Seahorse Valley](docs/images/app-overview.png)
+Full 801×451 frames at 10¹⁰⁰×, measured from dispatch to pixel assembly. Each pair produced identical RGBA hashes.
 
-*Seahorse Valley at 1× magnification with dark UI controls, magnification readout, backend indicator, and coordinate display.*
+| Scene | One WASM worker | Eight WASM workers | Speedup |
+|---|---:|---:|---:|
+| Mandelbrot | 77.4 ms | 23.1 ms | 3.35× |
+| Dendrite | 86.7 ms | 17.9 ms | 4.84× |
+| Julia | 72.3 ms | 18.3 ms | 3.95× |
+| Burning Ship | 61.7 ms | 15.0 ms | 4.11× |
+| Tricorn | 46.6 ms | 13.2 ms | 3.53× |
 
-For the full mathematical and systems explanation (448-bit fixed-point coordinates, perturbation, rebasing, series prefixes, return maps, GPU float32 exponent scaling, adaptive iteration limits, band-limited shading, and oracle regeneration), see [docs/deep-zoom.md](docs/deep-zoom.md).
+Medians of five alternating rounds on a shared Ryzen 7 5700U laptop, Linux and Chromium 148. One-minute load averaged 22.01 at the start and 23.44 at the end on 16 logical CPUs. [Full timings, spread and interaction traces](bench/results.md) · [JSON](bench/results.json)
 
-## Engine architecture & accuracy
+**The trade-off** is visible on easy CPU scenes. Filtering colour using neighbouring escape counts adds work. At 1×, single-threaded WASM took 39.45 ms for Julia and 52.15 ms for Dendrite, up from 22.06 and 33.99 ms with the earlier renderer. [Comparison method](docs/deep-zoom.md#measuring-the-cost-of-colour)
 
-- **GPU deep perturbation (`engine-gpu.js`):** WebGPU compute (`@workgroup_size(64)`) and WebGL2 fragment fallback stay active from `1×` to `10^100×` using a 12-term complex series prefix (2×2 Jacobian with one-sided axis derivatives for Burning Ship), bilinear skip tables, and explicit per-pixel exponents below `float32` normal range.
-- **CPU SIMD128 fallback (`engine.js`, `kernels/`):** Modular freestanding C (`kernels/math.h`, `shading.h`, `fp512.h`, `perturbation.h`, `shallow.h`, `geometry.h`) compiled to WASM SIMD128 with a degree-6 series prefix, power-of-two linear return maps, fixed-point cancellation retries, and dynamic worker-pool strip scheduling.
-- **Adaptive iteration limit & band-limited shading:** Surveys a `32×18` probe grid to set `limit = clamp(ceil_sqrt2(max(200, 4 * p99)), 200, 50000)` and attenuates colour harmonics by local count slope (`test/shade-reference.cjs`).
-- **Verified against 640/768/1024-bit oracle (`test/truth.json`):** All **66 / 66** scenes (**12,511 / 12,511** stable samples = **100.00%**, excluding 2 samples in scene 6 that fail cross-precision convergence) pass on **JS**, **scalar WASM**, **8-lane SIMD WASM**, **WebGPU**, and **WebGL2**.
+## What stays accurate?
 
-## Benchmarks
+The viewer round-trips deep coordinates exactly. Orbit arithmetic can still lose accuracy near sensitive boundaries. An [independent BigInt program](test/make-truth.cjs) directly iterates 16,896 points across 66 scenes at three precisions. Two points failed to converge across precisions.
 
-Recorded on **AMD Ryzen 7 5700U** (8 cores / 16 logical threads, Radeon Vega iGPU, 15 GB RAM, Arch Linux), **Node v26.14.0**, **Chromium 148**, under an exclusive benchmark lock (`flock`). Full per-scene tables and machine-readable output live in [bench/results.md](bench/results.md) and [bench/results.json](bench/results.json).
+JavaScript, scalar and SIMD WebAssembly, WebGPU and WebGL2 each matched **12,511 of 12,511 stable points** within 0.05 smooth iterations. Across all 16,894 converged points, WebGPU matched 15,556. The GPU is a visual approximation. [How perturbation works, what counts as stable and the full scores](docs/deep-zoom.md)
 
-| Benchmark | Workload | Baseline | Optimised | Measured result |
-|---|---|---:|---:|---:|
-| Single-thread CPU (`bench/bench-single.cjs`) | 15 escape-time scenes (`320×180`, 7 interleaved rounds, `1e3×`–`1e100×`) | Plain JS (`23.5–105.5 ms`) | WASM SIMD128 (`6.6–17.1 ms`) | **2.57×–6.19×** speedup (recorded at `afc6e57`; re-run after engine port for updated adaptive-limit timings) |
-| Worker pool (`bench/bench-workers.cjs`) | 10 escape-time scenes in Chromium (`801×451`, 5 interleaved rounds, `1e3×` & `1e100×`) | 1 WASM worker (`23.5–42.1 ms`) | 8 active WASM workers (`5.1–9.6 ms`) | **3.68×–5.05×** speedup, identical SHA-256 on listed scenes (`afc6e57`) |
-| Interactive 1080p zoom (`bench/bench-interaction.cjs`) | 60 wheel frames/depth (`1920×1080`, DPR 1, `1×`–`1e96×`) | Pre-perturbation GPU ≤ `512×` (`0%` exact deep) | GPU perturbation to `1e100×` | Re-run with `node bench/run.cjs --write-committed` to refresh committed tables |
+The five escape-time maps can use WebGPU, WebGL2 or CPU workers. Deep Newton and the three geometric fractals use the CPU. Tests ran on Linux. Real iPhones, Mac Safari and Android devices have not been tested.
 
-Notes on benchmark scope:
-- The single-thread WASM comparison covers the five escape-time fractals with full WASM SIMD128 kernels (`mandelbrot`, `dendrite`, `julia`, `burning-ship`, `tricorn`). `tree` runs JavaScript on both sides, and deep `fern` / `sierpinski` share JavaScript traversal, so those three are excluded from the WASM speedup range.
-- WASM/JS parity is verified on the listed unit and benchmark scenes, not claimed for arbitrary inputs outside those suites.
-- Interactive `settle` times include the 60 ms post-input debounce before full-resolution rendering begins.
+## Reproduce
 
-Reproduce locally (writes to gitignored `bench/local/` by default; pass `--write-committed` to update `bench/results.*`):
-
-```bash
-node bench/run.cjs
-```
-
-## Controls
-
-Nine fractals are included: `Julia Dendrite`, `Mandelbrot / Seahorse Valley`, `Barnsley Fern`, `Julia Set`, `Burning Ship`, `Branching Tree`, `Tricorn`, `Sierpiński Triangle`, and `Newton’s Basins`.
-
-- **Pan:** drag with mouse or one finger, or `Shift + Arrow` keys (~10% of the viewport)
-- **Zoom:** scroll wheel, two-finger pinch, `+` (`Shift+=`) / `=` / `-`, or the zoom buttons
-- **Switch fractals:** `←` / `→` or the top-left selector
-- **Reset view:** `0` or **Reset**
-- **Locations:** jump to curated coordinates (`10^6×` to `10^96×`); `Escape` closes the panel
-- **Link:** updates the URL fragment (`#f=...&z=...&x=...&y=...`) with full-precision coordinates and copies the URL
-- **PNG:** exports the current canvas
-- **Theme:** follows `prefers-color-scheme` and toggles between dark and light
-
-## Testing and building
-
-Unit tests (Node 22+ / Node 26):
-
-```bash
-npm run test:unit
-```
-
-Browser tests (Playwright + Chromium; WebGPU test skips cleanly in headless CI without a GPU adapter while WebGL2, WASM workers, plain JS, and recovery tests still run):
-
-```bash
+```sh
 npm ci
 npx playwright install chromium
-npm run test:browser
+npm test
+npm run bench
 ```
 
-Rebuild the WebAssembly SIMD128 kernels from C (`clang` with `wasm32` target and `lld`):
+Benchmarks write to `bench/local/`. Set `CHROME` to a Chromium executable to try the hardware GPU path on Linux. The browser tests report unavailable GPU APIs as skipped. Run `./kernels/build.sh` with Clang and wasm-ld to rebuild the included WASM, or `node test/make-truth.cjs` to regenerate the reference data.
 
-```bash
-./kernels/build.sh
-```
-
-Regenerate the 640/768/1024-bit escape-time truth corpus (`test/truth.json`, 66 scenes / 16,896 points):
-
-```bash
-node test/make-truth.cjs
-```
-
-## Limitations
-
-- **Shallow GPU Newton path is a visual approximation:** Direct `float32` Newton rendering runs up to `512×` magnification (requiring a root residual before tinting; deeper zooms run on the scaled 448-bit CPU path). Direct `float32` arithmetic can still differ from direct 640-bit iteration on sensitive boundary pixels.
-- **CPU-only fractals:** `fern`, `sierpinski`, `tree`, and deep `newton` render on CPU workers. `tree` runs in JavaScript inside the worker (no WASM kernel), and deep `fern` / `sierpinski` share JavaScript traversal.
-- **Platform coverage:** Automated tests run on Linux headless Chromium (and Node). Real iPhone, Mac Safari, and Android hardware have not been tested.
-
-## Origin and provenance
-
-The core nine-fractal renderer (`engine.js`, `engine-gpu.js`, `kernels/`) was ported from the author's personal site (`Kxnar/kxnar.github.io`, `perf/fractal-engine` integrating GPU perturbation, adaptive iteration limits, band-limited shading, and CPU SIMD/perturbation fixes). The standalone UI (`index.html`, `style.css`, `viewer.js` controls, presets, full-precision deep links, theme toggle, PNG export), modular `kernels/*.h` split, unit and Playwright test suites (`test/`), benchmark harness (`bench/`), GitHub Actions CI (`.github/workflows/ci.yml`), and architecture documentation (`docs/deep-zoom.md`) were built for this repository.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+The renderer comes from [Kxnar’s personal site](https://github.com/Kxnar/kxnar.github.io). This repository adds the standalone controls, saved views, PNG export, split C kernels, tests and benchmarks. [MIT licence](LICENSE)
