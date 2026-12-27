@@ -906,3 +906,142 @@ test('GPU review regressions: Fern switch without prepare loop, failed WebGL all
     }
   }
 });
+
+test('thumbnail precedes adapter discovery and a stalled adapter falls back to CPU', async () => {
+  const page = await browser.newPage({ viewport: { width: 641, height: 361 } });
+  try {
+    await page.addInitScript(() => {
+      const events = window.opening = [];
+      const draw = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (image, ...args) {
+        if (this.canvas.id === 'field') events.push(['paint', image.width * image.height]);
+        return draw.call(this, image, ...args);
+      };
+      Object.defineProperty(navigator, 'gpu', { value: {
+        requestAdapter() {
+          events.push(['adapter', performance.now()]);
+          return new Promise(() => {});
+        },
+      } });
+      window.Worker = class extends Worker {
+        constructor(...args) {
+          super(...args);
+          events.push(['worker', performance.now()]);
+        }
+      };
+    });
+    await page.goto(baseUrl + '/');
+    await page.waitForFunction(() => window.FractalViewer?.settled(), null, { timeout: 10000 });
+    const { events, state } = await page.evaluate(() => ({ events: window.opening, state: FractalViewer.getState() }));
+    assert.deepEqual(events.slice(0, 3).map(e => e[0]), ['paint', 'adapter', 'worker']);
+    assert.ok(events[0][1] > 0 && events[0][1] < 6700);
+    assert.ok(events[2][1] - events[1][1] >= 200, 'worker competed with adapter discovery');
+    assert.match(state.backend, /worker/);
+    assert.deepEqual(state.renderSize, [641, 361]);
+  } finally {
+    await page.close();
+  }
+});
+
+test('WebGPU reuses only exact openings, releases textures and defers WASM until CPU work', async t => {
+  const context = await browser.newContext({ viewport: { width: 641, height: 361 }, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  const errors = [];
+  const kernels = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', r => { if (r.url().endsWith('.wasm')) kernels.push(r.url()); });
+  try {
+    const trackCache = cores => {
+      Object.defineProperty(navigator, 'hardwareConcurrency', { value: cores });
+      Object.defineProperty(navigator, 'deviceMemory', { value: 8 });
+      const buffers = new Set(), textures = new Set();
+      const seen = window.seen = { buffers, textures, hits: 0, copies: 0 };
+      if (!navigator.gpu) return;
+      function wrap(proto, key, after) {
+        const original = proto[key];
+        proto[key] = function (...args) {
+          const result = original.apply(this, args);
+          after(this, result);
+          return result;
+        };
+      }
+      wrap(GPUDevice.prototype, 'createBuffer', (_, b) => {
+        if (b.usage & GPUBufferUsage.MAP_READ) {
+          buffers.add(b);
+          seen.copies++;
+        }
+      });
+      wrap(GPUBuffer.prototype, 'destroy', b => buffers.delete(b));
+      wrap(GPUDevice.prototype, 'createTexture', (_, tex) => {
+        if (tex.format === 'rg32float') textures.add(tex);
+      });
+      wrap(GPUTexture.prototype, 'destroy', tex => textures.delete(tex));
+      wrap(GPUQueue.prototype, 'writeTexture', () => seen.hits++);
+    };
+    await page.addInitScript(trackCache, 8);
+    await page.goto(baseUrl + '/');
+    if (!await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter()))) {
+      t.skip('WebGPU adapter unavailable');
+      return;
+    }
+    async function read() {
+      await page.waitForFunction(() => window.FractalViewer?.settled() && !window.seen.buffers.size);
+      return page.evaluate(() => {
+        const c = document.querySelector('#field');
+        const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        const same = window.previous?.length === pixels.length && pixels.every((v, i) => v === previous[i]);
+        window.previous = pixels;
+        return { backend: FractalViewer.getState().backend, hits: seen.hits, copies: seen.copies,
+          same, nonblank: new Set(pixels).size > 80 };
+      });
+    }
+    const initial = await read();
+    assert.deepEqual(initial, { backend: 'WebGPU', copies: 1, hits: 0, same: false, nonblank: true });
+    await page.evaluate(() => {
+      window.hide = hidden => {
+        Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      hide(true);
+    });
+    assert.deepEqual(await page.evaluate(() => [seen.buffers.size, seen.textures.size]), [0, 0]);
+    await page.evaluate(() => hide(false));
+    assert.deepEqual(await read(), { ...initial, hits: 1, same: true });
+    await page.evaluate(() => FractalViewer.setView({ ...FractalViewer.getState().view, cx: 0.05 }));
+    assert.equal((await read()).copies, 2, 'new centre must render again');
+    await page.evaluate(() => FractalViewer.select('julia'));
+    assert.equal((await read()).copies, 3, 'new fractal must render again');
+    await page.evaluate(() => FractalViewer.reset());
+    assert.deepEqual(await read(), { ...initial, hits: 2, copies: 3, same: true });
+    await page.setViewportSize({ width: 677, height: 361 });
+    await page.waitForFunction(() => FractalViewer.getState().width === 677 && FractalViewer.settled());
+    await page.evaluate(() => FractalViewer.reset());
+    assert.equal((await read()).copies, 4, 'new viewport must render again');
+    await page.evaluate(() => {
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + 61000;
+      FractalViewer.reset();
+    });
+    assert.equal((await read()).copies, 5, 'expired cache must render again');
+    await page.setViewportSize({ width: 2048, height: 1025 });
+    await page.waitForFunction(() => FractalViewer.getState().width === 2048 && FractalViewer.settled());
+    await page.evaluate(() => FractalViewer.reset());
+    const oversized = await read();
+    assert.equal(oversized.backend, 'WebGPU');
+    assert.equal(oversized.copies, 5, 'readback exceeded 8 MiB');
+    assert.deepEqual(kernels, []);
+    await page.evaluate(() => FractalViewer.select('fern'));
+    await page.waitForFunction(() => FractalViewer.getState().wasmReady && FractalViewer.settled());
+    assert.equal(kernels.length, 1);
+
+    const small = await context.newPage();
+    small.on('pageerror', e => errors.push(e.message));
+    await small.addInitScript(trackCache, 4);
+    await small.goto(baseUrl + '/');
+    await small.waitForFunction(() => window.FractalViewer?.settled());
+    assert.deepEqual(await small.evaluate(() => [FractalViewer.getState().backend, seen.copies]), ['WebGPU', 0]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});

@@ -808,7 +808,9 @@ test('GPU fieldPlan bounds interior prefixes, resets survey/skips on reanchor, a
   }
 
   // 4. Cached opening surveys match direct fixed-point deepEvaluator across all 25 plate/aspect pairs
-  const lookup = Function('window', 'KX', gpuSrc.replace('if(KX.gpuWarm)start();', 'return openingSurvey;') + ';return KX.fieldGPU')({}, {});
+  const instrumented = gpuSrc.replace('function openingSurvey(', 'KX.lookup = openingSurvey; function openingSurvey(');
+  const lookup = Function('window', 'KX', instrumented + ';return KX.lookup')({}, {});
+  assert.equal(typeof lookup, 'function', 'opening survey test hook missing');
   for (const s of truth.filter(sc => sc.name === 'opening' && sc.zoom === 1)) {
     const kind = ['dendrite', 'julia', 'mandelbrot', 'burning-ship', 'tricorn'].indexOf(s.id);
     for (const [w, h] of [[16, 9], [16, 10], [4, 3], [3, 2], [9, 16]]) {

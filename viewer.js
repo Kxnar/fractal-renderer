@@ -287,6 +287,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     let inFlight = null;
     let queued = null;
     let refineTimer = null;
+    let warmTimer = null;
     let request = 0;
 
     let cache = document.createElement('canvas');
@@ -1271,7 +1272,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           const next = FRACTALS.slice(idx + 1).find(f =>
             ['mandelbrot', 'julia', 'burning-ship', 'tricorn'].includes(f.id)
           );
-          if (next) KX.fieldGPU?.warm?.(next.id);
+          // Allow the first frame to reach the compositor before compiling its neighbour.
+          if (next) warmTimer = setTimeout(() => {
+            if (!document.hidden && !fieldLost && !moving && request === job.request) {
+              window.KX?.fieldGPU?.warm?.(next.id);
+            }
+          }, 180);
         }
       }
       notify();
@@ -1279,8 +1285,21 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function drawGPU(settle, opening) {
       const gpu = window.KX?.fieldGPU;
-      if (!gpu) return false;
+      if (!gpu || isGeometryFractal(view.id)) return false;
       const job = { ...view, ...gpuSize(), request, gpu: true };
+      if (opening && !cached && view.zoom === 1 && view.fx === undefined && !gpu.canRender(job)) {
+        // Bound the synchronous first paint. Deep links need the full precision path.
+        const scale = Math.min(1, Math.sqrt(6400 / (width * height)));
+        const first = {
+          ...view, preview: true, request: 0, limit: 200,
+          w: Math.max(1, Math.round(width * scale)), h: Math.max(1, Math.round(height * scale)),
+        };
+        first.densityScale = previewDensity(first.w, first.h, first.span, makeCPUJob(false, request));
+        lastBackend = renderField._w ? 'WASM' : 'JS';
+        lastFrameMs = null;
+        display(first, renderJob(first));
+      }
+      gpu.start(onGPUReady);
       if (!gpu.canRender(job)) {
         if (preparing?.id !== job.id) {
           const ready = gpu.prepare?.(job.id);
@@ -1305,8 +1324,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         }
         gpuAgain = false;
         const t0 = performance.now();
+        const reusable = opening && !lowEnd && job.zoom === 1 && job.fx === undefined;
         gpu.refine(
-          { ...job, preview: false },
+          { ...job, preview: false, reusable },
           palette,
           source => {
             if (openingJob === job) openingJob = null;
@@ -1342,20 +1362,25 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function draw(preview = true, fullIfGPU = false) {
       clearTimeout(refineTimer);
+      clearTimeout(warmTimer);
       if (fieldLost || document.hidden) return false;
       viewDirty = false;
       if (preview || fullIfGPU) request++;
-      if (preview && !stepZoom) {
+      const opening = fullIfGPU && !moving;
+      const accelerated = drawGPU(!preview, opening);
+      const waiting = !accelerated && opening && preview && !isGeometryFractal(view.id) &&
+        (window.KX?.fieldGPU?.pending() || preparing?.id === view.id);
+      if (preview && !stepZoom && !(accelerated && opening)) {
+        // A stalled adapter or shader must never block CPU fallback or input.
         refineTimer = setTimeout(() => {
           moving = false;
-          draw(false);
-        }, 60);
+          // On timeout, give the worker a preview while WASM loads before refining.
+          draw(Boolean(waiting));
+        }, waiting ? 220 : 60);
       }
-      const accelerated = drawGPU(!preview, fullIfGPU && !moving);
       if (inFlight && (!inFlight.preview || inFlight.stage)) {
         stopWorkers();
         inFlight = queued = null;
-        if (!accelerated) startWorker();
       }
       if (accelerated) {
         queued = null;
@@ -1364,6 +1389,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       gpuAgain = false;
       openingJob = null;
       window.KX?.fieldGPU?.cancel?.(true);
+      if (waiting) {
+        queued = null;
+        return false;
+      }
+      if (view.id !== 'tree') startWasm();
       if (!worker && window.Worker) startWorker();
       if (inFlight) queued = { preview, request };
       else scheduleCPU(preview, request);
@@ -1544,6 +1574,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function requestMove() {
       clearTimeout(refineTimer);
+      clearTimeout(warmTimer);
       moving = true;
       moveFrame ??= requestAnimationFrame(renderMove);
       if (worker && !inFlight && !stepZoom && !earlyQueued && view && !bestCovering(view)) {
@@ -1839,18 +1870,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         clearTimeout(refineTimer);
+        clearTimeout(warmTimer);
         cancelAnimationFrame(moveFrame);
         moveFrame = null;
         if (stepZoom && view) updateView(width / 2, height / 2, 0, 0, stepZoom.to);
         stepZoom = openingJob = null;
         moving = gpuAgain = false;
         request++;
-        window.KX?.fieldGPU?.cancel?.(true);
+        window.KX?.fieldGPU?.release();
         stopWorkers();
         inFlight = queued = null;
       } else if (view) {
-        startWasm();
-        window.KX?.fieldGPU?.start?.(onGPUReady);
         draw(true, true);
       }
     });
@@ -1888,8 +1918,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     // Boot
-    startWasm();
-    if (window.KX?.fieldGPU) KX.fieldGPU.start(onGPUReady);
     resize();
     const initialFromHash = decodeViewHash(location.hash);
     if (initialFromHash) {

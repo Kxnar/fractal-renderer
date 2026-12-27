@@ -70,16 +70,18 @@ async function runInteractionBench({
           return draw.call(this, image, x, y, w, h, ...rest);
         };
       });
+      if (mode === 'cpu') {
+        await page.route('**/engine-gpu.js', r => r.fulfill({ contentType: 'text/javascript', body: '' }));
+      }
       await page.goto(baseUrl + '/');
       await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), { timeout: 20000 });
-      await page.waitForFunction(() => window.FractalViewer.getState().wasmReady, { timeout: 20000 });
+      if (mode === 'cpu') {
+        await page.waitForFunction(() => window.FractalViewer.getState().wasmReady, null, { timeout: 20000 });
+      }
 
       const backend =
         mode === 'cpu'
-          ? await page.evaluate(() => {
-              window.KX.fieldGPU = null;
-              return 'none (CPU WASM)';
-            })
+          ? 'none (CPU WASM)'
           : await page.evaluate(async () => {
               const info = (await navigator.gpu?.requestAdapter())?.info;
               return info ? `${info.vendor || 'unknown'} ${info.architecture || ''}`.trim() : 'no webgpu';

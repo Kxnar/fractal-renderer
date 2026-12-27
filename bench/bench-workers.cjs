@@ -15,7 +15,7 @@ const { fixtures, fixed } = require('../test/fractal-fixtures.cjs');
 const { ROOT, parseArg, summarize, startStaticServer } = require('./common.cjs');
 
 function injectBenchHarness(viewerSrc) {
-  const anchor = '    // Boot\n    startWasm();';
+  const anchor = '    // Boot\n    resize();';
   assert.ok(viewerSrc.includes(anchor), 'bench-workers.cjs: could not find Boot anchor in viewer.js');
   const harness = `    let __benchHook = null;
     const __origComplete = complete;
@@ -76,6 +76,7 @@ async function runWorkersBench({ rounds = 5, silent = false } = {}) {
     page.on('pageerror', e => {
       throw e;
     });
+    await page.route('**/engine-gpu.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
     await page.route('**/viewer.js', route =>
       route.fulfill({ contentType: 'text/javascript; charset=utf-8', body: viewerSrc })
     );
