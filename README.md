@@ -49,4 +49,4 @@ npm run bench
 
 Benchmarks write to `bench/local/`. Set `CHROME` to a Chromium executable to try the hardware GPU path on Linux. The browser tests report unavailable GPU APIs as skipped. Run `./kernels/build.sh` with Clang and wasm-ld to rebuild the included WASM, or `node test/make-truth.cjs` to regenerate the reference data.
 
-The renderer comes from [Kxnar’s personal site](https://github.com/Kxnar/kxnar.github.io). This repository adds the standalone controls, saved views, PNG export, split C kernels, tests and benchmarks. [MIT licence](LICENSE)
+The renderer comes from [Kxnar’s personal site](https://github.com/Kxnar/kxnar.github.io). This repository adds the standalone controls, saved views, PNG export, split C kernels, tests and benchmarks.
