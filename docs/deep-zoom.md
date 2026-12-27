@@ -38,6 +38,16 @@ The CPU can distribute interleaved strips to up to eight WASM SIMD workers via t
 
 Newton solves z³ = 1 separately. The shallow GPU shader requires both a zoom of at most 512× and enough float32 spacing. Other views go to the CPU. A pole or an exhausted iteration budget leaves the pixel untinted. Tests compare CPU basin colours to direct 448-bit iteration and check the pole, a timeout and a known root on each available GPU API.
 
+## When the image appears
+
+For a 1× opening while the GPU is starting, the viewer draws a roughly 6,400-pixel thumbnail before asking for an adapter. If discovery or shader compilation stalls for 220 ms, it starts a CPU preview and schedules refinement. Gestures can start CPU work immediately. The viewer requests WASM only when it needs a CPU kernel. It waits 180 ms after a settled GPU draw before precompiling the next escape shader, cancelling that work on input.
+
+WebGPU can keep one 1× escape frame for 60 seconds. The key includes the fractal, centre, span and pixel dimensions. The viewer copies the frame asynchronously into ordinary memory and destroys the staging buffer. The 8 MiB limit includes row padding. Devices reporting four or fewer logical CPUs or at most 4 GB of memory skip the cache. Hiding the tab releases the count texture and orbit storage. Resetting or returning to the same view can restore the saved pixels without running the orbit again.
+
+[The opening benchmark](../bench/bench-opening.cjs) starts a fresh Chromium process per scene, then zooms in and resets. Run `CHROME=/path/to/chromium node bench/bench-opening.cjs` on Linux. Use `--root` to serve an earlier checkout. The cold clock starts at navigation and the reset clock starts at the reset call. The benchmark records when the viewer reports a sharp frame, when the WebGPU queue drains, and when the first captured frame matches the settled crop. It compares the central 320×160 pixels of a 480×270 compositor capture. Sampling can miss a frame, and the capture time is only an estimate of when the image was visible.
+
+Across three alternating pairs on the [benchmark laptop](../bench/results.md), the median first matching capture at 1920×1080 fell from 311 to 269 ms for Mandelbrot, 246 to 226 ms for Julia, and 308 to 269 ms for Burning Ship. Reset medians went from 56 to 37 ms, 35 to 32 ms and 66 to 40 ms respectively. Julia reset times overlapped. Uploading cached pixels increased the time spent submitting resets even when the settled image appeared sooner. These [individual runs and loads](../bench/opening.json) compare the full opening changes with `cf8f999` using Chromium 148, Vulkan and WebGPU on Linux.
+
 ## What the accuracy test measures
 
 [The oracle](../test/make-truth.cjs) imports fixtures and iterates each point directly with BigInt. It uses no renderer code, perturbation, series or skip table. The shared conventions are the 448-bit input grid, binary64 Julia constants and sample offsets, a squared escape radius of 256 and the smoothing formula. Fixture decimals are truncated onto the grid. The viewer rounds input decimals.
