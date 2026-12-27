@@ -1261,6 +1261,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
     }
 
+    function stopWarming() {
+      clearTimeout(warmTimer);
+      warmTimer = null;
+    }
+
     function presentGPU(job, source, t0) {
       if (cached && cached.id === job.id) rememberOverview(cachedInField ? field : cache, cached);
       retainSharp(job);
@@ -1277,13 +1282,15 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       measureGPUCompletion(source, lastBackend, t0);
       if (!job.preview) {
         syncUrlHash();
-        if (!moving) {
+        if (!moving && warmTimer === null) {
           const next = FRACTALS.slice(idx + 1).find(f =>
             ['mandelbrot', 'julia', 'burning-ship', 'tricorn'].includes(f.id)
           );
-          // Allow the first frame to reach the compositor before compiling its neighbour.
+          // Give the first frame time to reach the compositor. A camera move
+          // on the same fractal must not postpone its neighbour indefinitely.
           if (next) warmTimer = setTimeout(() => {
-            if (!document.hidden && !fieldLost && !moving && request === job.request) {
+            warmTimer = null;
+            if (!document.hidden && !fieldLost && view?.id === job.id && cached?.gpu) {
               window.KX?.fieldGPU?.warm?.(next.id);
             }
           }, 180);
@@ -1371,7 +1378,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function draw(preview = true, fullIfGPU = false) {
       clearTimeout(refineTimer);
-      clearTimeout(warmTimer);
       if (fieldLost || document.hidden) return false;
       viewDirty = false;
       if (preview || fullIfGPU) request++;
@@ -1397,6 +1403,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       }
       gpuAgain = false;
       openingJob = null;
+      stopWarming();
       window.KX?.fieldGPU?.cancel?.(true);
       if (waiting) {
         queued = null;
@@ -1412,6 +1419,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function onGPUReady(failed = false) {
       if (fieldLost || document.hidden || !view) return;
       if (failed) {
+        stopWarming();
         openingJob = preparing = null;
         gpuAgain = false;
         gpuBackendName = null;
@@ -1431,7 +1439,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (!cached || cached.preview || cached.request !== request) draw(true, true);
     }
 
-    function resetCameraState() {
+    function resetCameraState(targetIdx) {
+      if (targetIdx !== idx) stopWarming();
+      idx = targetIdx;
       openingJob = null;
       preparing = null;
       gpuAgain = false;
@@ -1460,8 +1470,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         typeof next === 'string'
           ? Math.max(0, FRACTALS.findIndex(f => f.id === next))
           : ((next % FRACTALS.length) + FRACTALS.length) % FRACTALS.length;
-      resetCameraState();
-      idx = targetIdx;
+      resetCameraState(targetIdx);
       const spec = FRACTALS[idx];
       view = { id: spec.id, cx: spec.cx, cy: spec.cy, span: spec.span, zoom: 1 };
       field.setAttribute(
@@ -1477,8 +1486,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       if (!nextView || !FRACTAL_BY_ID[nextView.id]) return false;
       const spec = FRACTAL_BY_ID[nextView.id];
       const targetIdx = FRACTALS.findIndex(f => f.id === spec.id);
-      resetCameraState();
-      idx = targetIdx;
+      resetCameraState(targetIdx);
       const zoom = clampZoom(nextView.zoom || 1);
       const span = nextView.span > 0 ? nextView.span : spec.span / zoom;
       view = { id: spec.id, cx: nextView.cx, cy: nextView.cy, span, zoom };
@@ -1583,7 +1591,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function requestMove() {
       clearTimeout(refineTimer);
-      clearTimeout(warmTimer);
       moving = true;
       moveFrame ??= requestAnimationFrame(renderMove);
       if (worker && !inFlight && !stepZoom && !earlyQueued && view && !bestCovering(view)) {
@@ -1862,7 +1869,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       e.preventDefault();
     });
     window.addEventListener('resize', resize);
+    window.addEventListener('pagehide', stopWarming);
     field.addEventListener('contextlost', () => {
+      stopWarming();
       fieldLost = true;
       request++;
       openingJob = null;
@@ -1878,8 +1887,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        stopWarming();
         clearTimeout(refineTimer);
-        clearTimeout(warmTimer);
         cancelAnimationFrame(moveFrame);
         moveFrame = null;
         if (stepZoom && view) updateView(width / 2, height / 2, 0, 0, stepZoom.to);

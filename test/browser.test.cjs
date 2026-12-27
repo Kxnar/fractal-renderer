@@ -1045,3 +1045,72 @@ test('WebGPU reuses only exact openings, releases textures and defers WASM until
     await context.close();
   }
 });
+
+test('neighbour shader warm-up keeps its deadline during motion and stops on teardown', async () => {
+  const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+  try {
+    // Control both the clock and GPU completion so this also runs on CPU-only CI.
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+    await page.route('**/engine-gpu.js', route => route.fulfill({
+      contentType: 'text/javascript',
+      body: `
+        const source = document.createElement('canvas');
+        source.getContext('2d');
+        window.warmed = [];
+        window.KX = { fieldGPU: {
+          start() {}, prepare() {}, release() {}, cancel() {}, after(fn) { fn(); },
+          busy: () => false, pending: () => false, canRender: () => true,
+          render: () => source, refine(job, palette, done) { done(source); },
+          warm(id) { warmed.push(id); }
+        } };
+      `,
+    }));
+    await page.goto(baseUrl + '/#f=mandelbrot&z=1&x=-0.74365&y=0.13183');
+    const advance = async ms => {
+      await page.clock.runFor(ms);
+      return page.evaluate(() => window.warmed.splice(0));
+    };
+    const move = () => page.evaluate(() => FractalViewer.move(300, 160, 0, 0, 1.1));
+    assert.deepEqual(await advance(90), []);
+    await move();
+    assert.deepEqual(await advance(50), []);
+    await move();
+    assert.deepEqual(await advance(39), []);
+    assert.deepEqual(await advance(1), ['julia'], 'motion postponed the original 180 ms deadline');
+
+    const select = id => page.evaluate(id => FractalViewer.select(id), id);
+    await select('mandelbrot');
+    assert.deepEqual(await advance(90), []);
+    await page.evaluate(() => FractalViewer.reset());
+    assert.deepEqual(await advance(90), ['julia'], 'reset postponed warm-up on the same fractal');
+    assert.deepEqual(await advance(90), [], 'reset scheduled a duplicate warm-up');
+
+    await select('mandelbrot');
+    assert.deepEqual(await advance(90), []);
+    await select('julia');
+    assert.deepEqual(await advance(90), [], 'old fractal warmed after switching');
+    assert.deepEqual(await advance(90), ['burning-ship'], 'new fractal did not schedule its neighbour');
+
+    for (const event of ['contextlost', 'visibilitychange', 'pagehide']) {
+      await select('mandelbrot');
+      assert.deepEqual(await advance(90), []);
+      await page.evaluate(event => {
+        if (event === 'visibilitychange') Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        const target = event === 'contextlost' ? document.querySelector('#field') :
+          event === 'visibilitychange' ? document : window;
+        target.dispatchEvent(new Event(event));
+        if (event === 'visibilitychange') delete document.hidden;
+        if (event === 'contextlost') target.dispatchEvent(new Event('contextrestored'));
+      }, event);
+      assert.deepEqual(await advance(90), [], event);
+      assert.deepEqual(await advance(90), event === 'contextlost' ? ['julia'] : [], event);
+    }
+    await select('mandelbrot');
+    await page.evaluate(() => { KX.fieldGPU.canRender = () => false; });
+    await move();
+    assert.deepEqual(await advance(200), [], 'pending warm-up survived CPU takeover');
+  } finally {
+    await page.close();
+  }
+});

@@ -40,7 +40,7 @@ Newton solves z³ = 1 separately. The shallow GPU shader requires both a zoom of
 
 ## When the image appears
 
-For a 1× opening while the GPU is starting, the viewer draws a roughly 6,400-pixel thumbnail before asking for an adapter. If discovery or shader compilation stalls for 220 ms, it starts a CPU preview and schedules refinement. Gestures can start CPU work immediately. The viewer requests WASM only when it needs a CPU kernel. It waits 180 ms after a settled GPU draw before precompiling the next escape shader, cancelling that work on input.
+For a 1× opening while the GPU is starting, the viewer draws a roughly 6,400-pixel thumbnail before asking for an adapter. If discovery or shader compilation stalls for 220 ms, it starts a CPU preview and schedules refinement. Gestures can start CPU work immediately. The viewer requests WASM only when it needs a CPU kernel. After a settled GPU draw, the viewer waits 180 ms before asking WebGPU to compile the next escape shader. Panning or zooming keeps that deadline. Switching fractals, falling back to the CPU, hiding the page or losing the rendering context cancels the pending request.
 
 WebGPU can keep one 1× escape frame for 60 seconds. The key includes the fractal, centre, span and pixel dimensions. The viewer copies the frame asynchronously into ordinary memory and destroys the staging buffer. The 8 MiB limit includes row padding. Devices reporting four or fewer logical CPUs or at most 4 GB of memory skip the cache. Hiding the tab releases the count texture and orbit storage. Resetting or returning to the same view can restore the saved pixels without running the orbit again.
 
