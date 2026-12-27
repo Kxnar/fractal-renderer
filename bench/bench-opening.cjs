@@ -69,7 +69,8 @@ async function measure(base, id) {
       await page.waitForTimeout(200);
       await cdp.send('Page.stopScreencast');
       await page.evaluate(() => { document.querySelector('#btn-theme').style.opacity = ''; });
-      const shots = frames.filter(f => f.timestamp >= result.epoch);
+      // A more expensive PNG can arrive after the next compositor frame.
+      const shots = frames.filter(f => f.timestamp >= result.epoch).sort((a, b) => a.timestamp - b.timestamp);
       const same = await page.evaluate(async images => {
         const c = document.createElement('canvas');
         c.width = 320;
