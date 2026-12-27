@@ -93,7 +93,7 @@ test('page loads with no errors across backends (GPU/WebGL2, WASM workers, plain
 
     try {
       await page.goto(baseUrl + '/');
-      await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), { timeout: 20000 });
+      await page.waitForFunction(() => window.FractalViewer && window.FractalViewer.settled(), null, { timeout: 20000 });
       const s0 = await page.evaluate(() => window.FractalViewer.getState());
       const timingNote = s0.frameMs === null ? 'gpu completion not exposed' : `${s0.frameMs.toFixed(1)} ms`;
       t.diagnostic(`${mode.name}: dendrite settled on backend="${s0.backend}" (${timingNote})`);
@@ -103,7 +103,8 @@ test('page loads with no errors across backends (GPU/WebGL2, WASM workers, plain
         assert.equal(timeHidden, true, 'WebGPU submission time must not be shown as render time');
       }
       if (mode.disableGPU && !mode.blockWasm) {
-        assert.match(s0.backend, /WASM/, `expected WASM backend in ${mode.name}, got ${s0.backend}`);
+        // The opening can finish in JS while the module is still loading.
+        await page.waitForFunction(() => FractalViewer.getState().wasmReady, null, { timeout: 20000 });
       }
       if (mode.blockWasm) {
         assert.match(s0.backend, /JS/, `expected JS backend in ${mode.name}, got ${s0.backend}`);
@@ -120,6 +121,11 @@ test('page loads with no errors across backends (GPU/WebGL2, WASM workers, plain
           id,
           { timeout: 20000 }
         );
+        if (mode.disableGPU && id === 'mandelbrot') {
+          const backend = await page.evaluate(() => FractalViewer.getState().backend);
+          t.diagnostic(`${mode.name}: Mandelbrot settled on ${backend}`);
+          assert.match(backend, mode.blockWasm ? /^JS/ : /^WASM/);
+        }
         const nonBlank = await page.evaluate(() => {
           const c = document.querySelector('#field');
           const d = c.getContext('2d').getImageData(0, 0, Math.min(c.width, 64), Math.min(c.height, 64)).data;

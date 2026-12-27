@@ -46,17 +46,24 @@ async function check(browser, engine, url, phone, fallback) {
   try {
     await page.goto(url);
     const first = await frame('dendrite');
-    console.log(engine, phone ? 'phone' : 'desktop', fallback || 'auto', first.backend);
+    if (fallback === 'WASM' || (!fallback && first.backend.startsWith('JS'))) {
+      // A settled JS opening can precede compilation. Check the next CPU frame.
+      await page.waitForFunction(() => FractalViewer.getState().wasmReady);
+    }
     if (fallback) {
-      assert(first.backend.startsWith(fallback), first.backend);
-      assert.equal(first.wasmReady, fallback === 'WASM');
+      await page.evaluate(() => FractalViewer.select('mandelbrot'));
+      const next = await frame('mandelbrot');
+      console.log(engine, fallback, next.backend);
+      assert(next.backend.startsWith(fallback), next.backend);
+      assert.equal(next.wasmReady, fallback === 'WASM');
       return;
     }
-    assert.match(first.backend, /^(WebGL2|WebGPU|WASM)/);
+    console.log(engine, phone ? 'phone' : 'desktop', 'auto', first.backend);
     const click = selector => phone ? page.tap(selector) : page.click(selector);
     for (const { id } of FRACTALS.slice(1)) {
       await click('#btn-next');
-      await frame(id);
+      const next = await frame(id);
+      if (id === 'mandelbrot') assert.match(next.backend, /^(WebGL2|WebGPU|WASM)/);
     }
     await click('#btn-prev');
     await frame('sierpinski');

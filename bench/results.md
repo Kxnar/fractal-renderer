@@ -5,7 +5,7 @@ All medians are reported with interquartile range (IQR = p75 − p25) or p10/p95
 ## Environment
 
 - **Date (UTC):** 2026-12-27T03:17:34.213Z
-- **Commit:** `7595371` (`feat/engine-port`)
+- **Commit:** [`7595371`](https://github.com/Kxnar/fractal-renderer/commit/7595371fb155ac9227e926e5b77ff724bfe096c3) (`feat/engine-port`)
 - **Machine:** AMD Ryzen 7 5700U with Radeon Graphics (16 logical cores, 15 GB RAM, Linux 7.3.7-arch1-1 (x64))
 - **Load averages** (1, 5, 15 minutes) at start 1.43, 2.75, 4.12 and at end 2.09, 2.78, 4.06
 - **Node:** v26.14.0
