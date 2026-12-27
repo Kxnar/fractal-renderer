@@ -7,6 +7,7 @@
     "test": "npm run test:unit && npm run test:browser",
     "test:unit": "node --test test/unit.test.cjs",
     "test:browser": "node --test test/browser.test.cjs",
+    "test:smoke": "node test/check-browsers.cjs",
     "bench": "node bench/run.cjs",
     "build:wasm": "./kernels/build.sh"
   },

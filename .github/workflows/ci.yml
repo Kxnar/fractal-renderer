@@ -56,3 +56,21 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Run Playwright browser tests
         run: npm run test:browser
+
+  smoke:
+    name: Browser smoke (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:smoke -- ${{ matrix.browser }}
