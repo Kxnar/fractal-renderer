@@ -1021,18 +1021,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (preview) budget = deepBudget;
         else if (!worker) budget = Math.min(36000, deepBudget * 4);
       }
+      const escape = !isGeometryFractal(view.id) && view.id !== 'newton';
       let jobView = view;
-      if (preview && moving && panning) {
+      if (preview && !moving && worker && escape && view.zoom > 1) {
+        // Keep an overview for zoom-out while the first worker reply is in flight.
+        jobView = { ...view, span: view.span * 3.5 };
+      } else if (preview && moving && panning) {
         const margin = Math.min(0.9, 0.24 + lastPreviewMs * 0.013);
         jobView = { ...view, span: view.span * (1 + margin) };
       } else if (preview && moving && zoomRate > 0.02) {
+        // A worker reply can arrive between input and the next animation callback.
+        // Include that pending zoom and allow for a brief drop in callback rate.
+        const rate = Math.max(frameLogZoom, zoomRate);
         const maxToMin = Math.max(1, (view.zoom / MIN_ZOOM) * 1.1);
-        const ahead = predictView(Math.min(maxToMin, Math.exp(zoomRate * 1.5)));
+        const ahead = predictView(Math.min(maxToMin, Math.exp(rate * 1.5)));
         const coveredAhead = Boolean(bestCovering(ahead));
-        const lookFrames = Math.min(5, Math.max(1.5, lastPreviewMs / 16.67 + 1.5));
-        const margin = coveredAhead
-          ? Math.min(2.2, maxToMin, Math.max(1.35, Math.exp(zoomRate * 1.5)))
-          : Math.min(4.2, maxToMin, Math.max(1.8, Math.exp(zoomRate * lookFrames) * 1.12));
+        // Cover this preview's computation and the wait for its successor.
+        const lookFrames = Math.min(13, Math.max(3, 2 * lastPreviewMs / 16.67 + 2));
+        const margin = Math.min(9, maxToMin, Math.max(coveredAhead ? 1.35 : 1.8, Math.exp(rate * lookFrames) * 1.12));
         if (margin > 1.02) {
           const shifted = predictView(margin);
           jobView = { ...shifted, span: shifted.span * 1.08 };
@@ -1058,7 +1064,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         h = Math.max(1, Math.round(height * ratio));
       }
       let densityScale = 1;
-      if (preview && !isGeometryFractal(view.id) && view.id !== 'newton') {
+      if (preview && escape) {
         densityScale = previewDensity(w, h, jobView.span, makeCPUJob(false, req));
       }
       return { ...jobView, preview, request: req, w, h, densityScale };
@@ -1137,7 +1143,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       const elapsed = ms > 0 ? ms : wall;
       if (!job.stage) recordCPUCost(job, elapsed);
       if (job.preview && !job.stage && wall > 0) {
-        lastPreviewMs = lastPreviewMs * 0.4 + Math.min(120, wall) * 0.6;
+        // React to a slow reply immediately. Blending the first sample with the
+        // initial 16 ms estimate left a gap before the second zoom-out reply.
+        const cost = Math.min(120, wall);
+        lastPreviewMs = Math.max(cost, lastPreviewMs * 0.4 + cost * 0.6);
       }
       if (job.preview && !job.stage && job.fx !== undefined) {
         const dt = ms || Math.max(1, wall);
@@ -1549,7 +1558,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       } else {
         const inst = frameLogZoom / Math.max(0.5, Math.min(4, dt / 16.67));
         if ((inst > 0 && zoomRate < 0) || (inst < 0 && zoomRate > 0)) zoomRate = inst;
-        else zoomRate = inst > 0 ? Math.max(zoomRate * 0.6, inst) : zoomRate * 0.4 + inst * 0.6;
+        else zoomRate = inst > 0 ? Math.max(zoomRate * 0.9, inst) : zoomRate * 0.4 + inst * 0.6;
       }
       frameLogZoom = 0;
     }

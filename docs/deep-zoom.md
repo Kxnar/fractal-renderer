@@ -48,6 +48,12 @@ WebGPU can keep one 1× escape frame for 60 seconds. The key includes the fracta
 
 Across three alternating pairs on the [benchmark laptop](../bench/results.md), the median first matching capture at 1920×1080 fell from 311 to 269 ms for Mandelbrot, 246 to 226 ms for Julia, and 308 to 269 ms for Burning Ship. Reset medians went from 56 to 37 ms, 35 to 32 ms and 66 to 40 ms respectively. Julia reset times overlapped. Uploading cached pixels increased the time spent submitting resets even when the settled image appeared sooner. These [individual runs and loads](../bench/opening.json) compare the full opening changes with `cf8f999` using Chromium 148, Vulkan and WebGPU on Linux.
 
+## Reversing a zoom on CPU
+
+An image sent to a worker must cover the camera motion while that image is computed and while the next reply is pending. The viewer keeps a wider preview when entering a zoomed view, estimates the span needed from recent motion, and increases the estimate immediately when a reply is slow. This trades some preview resolution for coverage. The settled view keeps the requested span.
+
+Run `node test/check-motion.cjs --preview-delay 40` for the timing-sensitive regression test. It starts at the 400× Mandelbrot fixture, delays CPU preview replies by 40 ms and samples eight frames each during a pinch reversal and a fast zoom-out. It then renders those same cameras at rest. The test fails if more than 12% of the roughly 24-pixel blocks in any sampled frame differ by more than 48 mean levels in any colour channel. Run on an idle machine because scheduling delays affect the result.
+
 ## What the accuracy test measures
 
 [The oracle](../test/make-truth.cjs) imports fixtures and iterates each point directly with BigInt. It uses no renderer code, perturbation, series or skip table. The shared conventions are the 448-bit input grid, binary64 Julia constants and sample offsets, a squared escape radius of 256 and the smoothing formula. Fixture decimals are truncated onto the grid. The viewer rounds input decimals.
