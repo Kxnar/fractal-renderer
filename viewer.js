@@ -1087,6 +1087,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function scheduleCPU(preview, req, final = false) {
       const job = makeCPUJob(preview, req);
+      // The projected sharp frame already covers this zoom-in. Skip a coarser thumbnail.
+      if (preview && moving && !panning && zoomRate < 0 && job.span === view.span) {
+        const best = bestCovering();
+        if (best && !best.job.preview && best.score < 0.92 * job.span / Math.min(job.w, job.h)) return;
+      }
       const mid = !preview && !final && worker ? makeProgressiveJob(job) : null;
       if (mid) dispatch(mid, { preview: false, request: req, final: true });
       else dispatch(job);

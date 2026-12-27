@@ -11,7 +11,7 @@ const {fixtures}=require('./fractal-fixtures.cjs');
 const S448=2**448,LIMIT=20000,N=16;
 const parse=s=>{const neg=s[0]==='-',[i,f='']=s.replace('-','').split('.');const v=BigInt(i+f)*(1n<<448n)/10n**BigInt(f.length);return neg?-v:v};
 const kinds=['mandelbrot','dendrite','julia','burning-ship','tricorn'];
-function direct(kind,x0,y0,B=640n){
+function direct(kind,x0,y0,B=640n,steps){
   // x0,y0 hold 448 fractional bits, the precision the viewer stores its camera in.
   const px=x0<<(B-448n),py=y0<<(B-448n),mandel=kind===0||kind>2;
   const c=v=>BigInt(v*S448)<<(B-448n);
@@ -21,6 +21,7 @@ function direct(kind,x0,y0,B=640n){
   for(let n=0;n<=LIMIT;n++){
     const xx=x*x,yy=y*y;
     if(xx+yy>=bail){
+      if(steps)steps.push(n);
       const u=Number(x>>(B-640n))/one,v=Number(y>>(B-640n))/one;
       return n+1-Math.log2(.5*Math.log(u*u+v*v));
     }
@@ -28,15 +29,16 @@ function direct(kind,x0,y0,B=640n){
     if(kind===4||kind===3&&p<0n)p=-p;
     y=(p>>B)+ci;x=((xx-yy)>>B)+cr;
   }
+  if(steps)steps.push(-1);
   return -1;
 }
 if(!isMainThread){
   parentPort.on('message',({i,scene})=>{
-    const fx=parse(scene.x),fy=parse(scene.y),kind=kinds.indexOf(scene.id),out=[],stable=[],converged=[];
+    const fx=parse(scene.x),fy=parse(scene.y),kind=kinds.indexOf(scene.id),out=[],steps=[],stable=[],converged=[];
     const nudge=BigInt(Math.round(scene.span/21600*S448));
     for(const [a,b] of scene.points){
       const x=fx+BigInt(Math.round(a*scene.span*S448)),y=fy+BigInt(Math.round(b*scene.span*S448));
-      const count=direct(kind,x,y);
+      const count=direct(kind,x,y,640n,steps);
       const stored=+count.toFixed(6);
       out.push(stored);
       const agrees=[768n,1024n].every(bits=>+direct(kind,x,y,bits).toFixed(6)===stored);
@@ -46,7 +48,7 @@ if(!isMainThread){
         return near<0?count<0:count>=0&&Math.abs(near-count)<.05;
       })));
     }
-    parentPort.postMessage({i,out,stable:stable.join(''),converged:converged.join('')});
+    parentPort.postMessage({i,out,steps,stable:stable.join(''),converged:converged.join('')});
   });
 }else{
   const minis=[ // Nuclei found by period detection and Newton's method near the Seahorse fixture.
@@ -74,8 +76,8 @@ if(!isMainThread){
   for(let t=0;t<8;t++){
     const w=new Worker(__filename);
     const give=()=>{if(next<scenes.length){w.postMessage({i:next,scene:scenes[next]});next++}else w.terminate()};
-    w.on('message',({i,out,stable,converged})=>{
-      scenes[i].counts=out;scenes[i].stable=stable;scenes[i].converged=converged;give();
+    w.on('message',({i,out,steps,stable,converged})=>{
+      scenes[i].counts=out;scenes[i].steps=steps;scenes[i].stable=stable;scenes[i].converged=converged;give();
       if(--left===0){
         fs.writeFileSync(__dirname+'/truth.json','[\n'+scenes.map(s=>JSON.stringify(s)).join(',\n')+'\n]\n');
         console.log(scenes.length,'scenes,',scenes.length*N*N,'points');

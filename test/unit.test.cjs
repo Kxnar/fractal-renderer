@@ -38,8 +38,7 @@ function parseDecimal448(s) {
 }
 
 // Compare two rendered RGBA frames allowing small floating-point / palette-rounding tolerance
-// on escape-time frames (where JS and WASM differ by at most 1/255 on isolated shading or
-// chaotic pixels under series/return-map skipping), while requiring exact matches on non-escape frames.
+// on escape-time frames (including isolated chaotic pixels), while requiring exact matches on non-escape frames.
 function assertEscapeFramesClose(a, b, w, h, label) {
   assert.equal(a.length, b.length, `${label}: length mismatch`);
   let bigDiff = 0;
@@ -431,6 +430,41 @@ test('rebasing preserves exact real-axis interiors, c=i, and sub-ULP off-axis co
       const base = Uint8ClampedArray.from(shadeRef.shade(-1, 0, jsEngine.fieldPalette(job.id), 24, 32, 0, 1));
       assert.deepEqual(eng.renderField(job).slice(k, k + 3), base);
     }
+  }
+});
+
+test('raw escape iterations agree with direct 768-bit iteration in every scene', () => {
+  // Spot-check the first stable escape of each scene, or a timeout for an interior.
+  // Run through the recorded iteration inclusive so an earlier crossing fails too.
+  const scale = 1n << 768n;
+  const fixed = x => BigInt(x * S448) << 320n;
+  for (const s of truth) {
+    assert.equal(s.steps.length, s.points.length);
+    for (const [k, n] of s.steps.entries()) {
+      assert.ok(Number.isInteger(n) && n >= -1 && n <= 20000);
+      assert.equal(n === -1, s.counts[k] === -1);
+    }
+    const k = Math.max(0, s.steps.findIndex((n, i) => n >= 0 && s.stable[i] === '1'));
+    const [u, v] = s.points[k];
+    const a = (parseDecimal448(s.x) << 320n) + fixed(u * s.span);
+    const b = (parseDecimal448(s.y) << 320n) + fixed(v * s.span);
+    const julia = s.id === 'julia' || s.id === 'dendrite';
+    const cr = julia ? fixed(s.id === 'julia' ? -0.4 : -0.8) : a;
+    const ci = julia ? fixed(s.id === 'julia' ? 0.6 : 0.156) : b;
+    let x = julia ? a : 0n;
+    let y = julia ? b : 0n;
+    let escaped = -1;
+    for (let i = 0; i <= (s.steps[k] < 0 ? 20000 : s.steps[k]); i++) {
+      if (x * x + y * y >= 256n * scale * scale) {
+        escaped = i;
+        break;
+      }
+      let xy = x * y;
+      if (s.id === 'tricorn' || (s.id === 'burning-ship' && xy < 0n)) xy = -xy;
+      x = ((x * x - y * y) >> 768n) + cr;
+      y = (xy >> 767n) + ci;
+    }
+    assert.equal(escaped, s.steps[k], s.name + ' ' + s.id + ' ' + s.zoom);
   }
 });
 
