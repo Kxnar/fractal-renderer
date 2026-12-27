@@ -691,6 +691,13 @@ test('WASM shuffled strip rendering matches cold full rendering byte-for-byte', 
   }
 });
 
+test('view links reject invalid fractal IDs and overflowing deep coordinates', () => {
+  assert.equal(codec.decodeViewHash('#f=constructor&z=2'), null);
+  assert.equal(codec.decodeViewHash('#f=mandelbrot&z=1e60&x=1e180&y=0'), null);
+  assert.equal(codec.decodeViewHash('#f=julia&z=1e60&x=0&y=1e400'), null);
+  assert.equal(codec.decodeViewHash('#f=julia&z=1e60&x=1e-400&y=0').fx, 0n);
+});
+
 test('view links round-trip shallow doubles and 448-bit deep coordinates bit-for-bit', () => {
   for (const spec of codec.FRACTALS) {
     for (const zoom of [0.42, 1, 7.5, 11.9]) {
