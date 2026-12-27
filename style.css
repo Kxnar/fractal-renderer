@@ -166,6 +166,28 @@ button {
   padding: 0 10px;
 }
 
+#zoom-hint {
+  margin-right: 4px;
+  padding: 2px 12px 2px 8px;
+  border-right: 1px solid var(--border);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+#zoom-hint span:last-child {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  #zoom-hint span:first-child { display: none; }
+  #zoom-hint span:last-child { display: inline; }
+}
+
+@media (max-width: 369px) {
+  #zoom-hint { display: none; }
+}
+
 .select-wrap {
   display: inline-flex;
   align-items: center;
