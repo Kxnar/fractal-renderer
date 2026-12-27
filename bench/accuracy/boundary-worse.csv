@@ -1,0 +1,3 @@
+scene,sample,path,expected,before,after,bothMatched
+56,20,webgpu,80.151983,111.91796875,120.26171875,0
+57,18,webgpu,151.679726,150.0703125,144.81640625,0
