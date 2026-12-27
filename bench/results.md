@@ -4,10 +4,10 @@ All medians are reported with interquartile range (IQR = p75 − p25) or p10/p95
 
 ## Environment
 
-- **Date (UTC):** 2026-12-27T02:24:37.014Z
-- **Commit:** `a022566` (`feat/engine-port`)
+- **Date (UTC):** 2026-12-27T03:17:34.213Z
+- **Commit:** `7595371` (`feat/engine-port`)
 - **Machine:** AMD Ryzen 7 5700U with Radeon Graphics (16 logical cores, 15 GB RAM, Linux 7.3.7-arch1-1 (x64))
-- **Load averages** (1, 5, 15 minutes) at start 22.01, 14.19, 6.33 and at end 23.44, 16.16, 7.54
+- **Load averages** (1, 5, 15 minutes) at start 1.43, 2.75, 4.12 and at end 2.09, 2.78, 4.06
 - **Node:** v26.14.0
 - **Browser:** Chromium 148.0.7778.96
 - **GPU adapter (gpu mode):** amd rdna-2
@@ -20,21 +20,21 @@ Full frames in Node on five escape-time maps. At most 0.5% of pixels may differ 
 
 | Fractal | Zoom | JS median (ms) | JS IQR (ms) | WASM median (ms) | WASM IQR (ms) | Speedup |
 |---|---:|---:|---:|---:|---:|---:|
-| mandelbrot | 1.024e+3 | 44.96 | 0.21 | 13.73 | 0.92 | 3.27× |
-| mandelbrot | 1e+6 | 81.22 | 22.48 | 18.79 | 4.27 | 4.32× |
-| mandelbrot | 1e+100 | 61.27 | 18.01 | 14.28 | 2.16 | 4.29× |
-| dendrite | 1.024e+3 | 32.42 | 1.88 | 11.19 | 0.65 | 2.90× |
-| dendrite | 1e+6 | 49.78 | 9.53 | 15.70 | 1.57 | 3.17× |
-| dendrite | 1e+100 | 65.14 | 3.20 | 18.06 | 4.87 | 3.61× |
-| julia | 1.024e+3 | 33.90 | 1.64 | 9.64 | 0.14 | 3.52× |
-| julia | 1e+6 | 51.76 | 2.04 | 17.56 | 0.49 | 2.95× |
-| julia | 1e+100 | 61.53 | 1.11 | 14.81 | 0.38 | 4.15× |
-| burning-ship | 1.024e+3 | 26.04 | 5.88 | 7.00 | 0.47 | 3.72× |
-| burning-ship | 1e+6 | 24.61 | 1.68 | 7.04 | 0.13 | 3.50× |
-| burning-ship | 1e+100 | 131.38 | 36.26 | 10.83 | 3.39 | 12.13× |
-| tricorn | 1.024e+3 | 21.75 | 1.17 | 6.80 | 0.46 | 3.20× |
-| tricorn | 1e+6 | 26.94 | 1.56 | 7.55 | 0.76 | 3.57× |
-| tricorn | 1e+100 | 47.76 | 2.02 | 8.14 | 0.54 | 5.87× |
+| mandelbrot | 1.024e+3 | 25.30 | 0.31 | 8.06 | 0.07 | 3.14× |
+| mandelbrot | 1e+6 | 40.78 | 0.88 | 10.40 | 0.06 | 3.92× |
+| mandelbrot | 1e+100 | 28.15 | 1.32 | 7.99 | 0.04 | 3.52× |
+| dendrite | 1.024e+3 | 17.74 | 1.61 | 6.82 | 0.10 | 2.60× |
+| dendrite | 1e+6 | 24.13 | 0.21 | 9.32 | 0.18 | 2.59× |
+| dendrite | 1e+100 | 28.46 | 0.55 | 8.05 | 0.07 | 3.54× |
+| julia | 1.024e+3 | 16.23 | 0.44 | 4.93 | 0.03 | 3.29× |
+| julia | 1e+6 | 23.15 | 0.16 | 8.79 | 0.08 | 2.63× |
+| julia | 1e+100 | 27.72 | 0.21 | 7.78 | 0.08 | 3.56× |
+| burning-ship | 1.024e+3 | 13.97 | 0.20 | 4.29 | 0.03 | 3.26× |
+| burning-ship | 1e+6 | 17.45 | 0.62 | 4.78 | 0.04 | 3.65× |
+| burning-ship | 1e+100 | 76.94 | 0.27 | 5.73 | 0.05 | 13.43× |
+| tricorn | 1.024e+3 | 13.12 | 0.13 | 4.11 | 0.06 | 3.19× |
+| tricorn | 1e+6 | 15.76 | 0.67 | 4.50 | 0.04 | 3.50× |
+| tricorn | 1e+100 | 28.88 | 0.05 | 4.90 | 0.08 | 5.89× |
 
 ## 2. Worker Pool in Chromium (801×451, 5 interleaved rounds)
 
@@ -42,16 +42,16 @@ Dispatch through pixel assembly in Chromium comparing 1 WASM worker against at l
 
 | Fractal | Zoom | 1 worker median (ms) | 1 worker IQR (ms) | 8 workers median (ms) | 8 workers IQR (ms) | Speedup |
 |---|---:|---:|---:|---:|---:|---:|
-| mandelbrot | 1.024e+3 | 68.8 | 2.9 | 14.3 | 1.2 | 4.81× |
-| mandelbrot | 1e+100 | 77.4 | 9.3 | 23.1 | 9.9 | 3.35× |
-| dendrite | 1.024e+3 | 61.8 | 4.2 | 19.9 | 7.6 | 3.11× |
-| dendrite | 1e+100 | 86.7 | 1.5 | 17.9 | 1.2 | 4.84× |
-| julia | 1.024e+3 | 42.8 | 1.6 | 10.2 | 0.6 | 4.20× |
-| julia | 1e+100 | 72.3 | 14.4 | 18.3 | 1.4 | 3.95× |
-| burning-ship | 1.024e+3 | 43.9 | 1.3 | 12.9 | 2.3 | 3.40× |
-| burning-ship | 1e+100 | 61.7 | 18.5 | 15.0 | 5.5 | 4.11× |
-| tricorn | 1.024e+3 | 45.0 | 9.3 | 24.7 | 22.2 | 1.82× |
-| tricorn | 1e+100 | 46.6 | 23.8 | 13.2 | 1.0 | 3.53× |
+| mandelbrot | 1.024e+3 | 48.7 | 0.6 | 10.5 | 1.6 | 4.64× |
+| mandelbrot | 1e+100 | 47.1 | 0.8 | 13.2 | 0.2 | 3.57× |
+| dendrite | 1.024e+3 | 39.9 | 0.1 | 8.4 | 0.9 | 4.75× |
+| dendrite | 1e+100 | 48.5 | 0.5 | 11.8 | 0.5 | 4.11× |
+| julia | 1.024e+3 | 29.7 | 0.4 | 6.5 | 0.1 | 4.57× |
+| julia | 1e+100 | 46.6 | 0.8 | 10.8 | 0.5 | 4.31× |
+| burning-ship | 1.024e+3 | 26.1 | 0.1 | 6.0 | 0.4 | 4.35× |
+| burning-ship | 1e+100 | 32.1 | 0.2 | 8.9 | 0.5 | 3.61× |
+| tricorn | 1.024e+3 | 25.8 | 0.3 | 6.1 | 0.3 | 4.23× |
+| tricorn | 1e+100 | 30.7 | 0.1 | 7.1 | 0.2 | 4.32× |
 
 ## 3. Interactive Zoom (1920×1080, dpr 1, 60 wheel frames/depth)
 
@@ -59,33 +59,33 @@ Dispatch through pixel assembly in Chromium comparing 1 WASM worker against at l
 
 | Mode | Fractal | Start zoom | dt p50 / p95 / max (ms) | detail p10 / p50 | Exact | Settle (ms) | Zoom backends | Settled backend |
 |---|---|---:|---:|---:|---:|---:|---|---|
-| gpu | mandelbrot | 1e+0 | 33.3 / 83.3 / 349.9 | 0.11 / 0.13 | 75% | 289 | WebGPU (60) | WebGPU |
-| gpu | mandelbrot | 1e+3 | 16.7 / 33.4 / 66.7 | 0.13 / 0.13 | 90% | 324 | WebGPU (60) | WebGPU |
-| gpu | mandelbrot | 1e+6 | 16.7 / 49.9 / 66.6 | 0.11 / 0.13 | 70% | 156 | WebGPU (60) | WebGPU |
-| gpu | mandelbrot | 1e+30 | 16.7 / 33.4 / 50.0 | 0.13 / 0.13 | 85% | 97 | WebGPU (60) | WebGPU |
-| gpu | mandelbrot | 1e+96 | 16.7 / 16.8 / 33.4 | 0.31 / 0.31 | 95% | 94 | WebGPU (60) | WebGPU |
-| gpu | julia | 1e+0 | 16.7 / 16.7 / 33.3 | 0.25 / 0.38 | 92% | 98 | WebGPU (60) | WebGPU |
-| gpu | julia | 1e+3 | 16.7 / 16.7 / 50.0 | 0.31 / 0.38 | 98% | 80 | WebGPU (60) | WebGPU |
-| gpu | julia | 1e+6 | 16.7 / 16.7 / 50.0 | 0.25 / 0.31 | 95% | 136 | WebGPU (60) | WebGPU |
-| gpu | julia | 1e+30 | 16.7 / 66.6 / 83.3 | 0.13 / 0.13 | 95% | 137 | WebGPU (60) | WebGPU |
-| gpu | julia | 1e+96 | 16.7 / 33.4 / 50.1 | 0.13 / 0.13 | 92% | 123 | WebGPU (60) | WebGPU |
-| gpu | burning-ship | 1e+0 | 16.7 / 33.3 / 100.0 | 0.31 / 0.44 | 93% | 117 | WebGPU (60) | WebGPU |
-| gpu | burning-ship | 1e+3 | 16.7 / 33.4 / 50.0 | 0.13 / 0.19 | 98% | 136 | WebGPU (60) | WebGPU |
-| gpu | burning-ship | 1e+6 | 16.7 / 33.4 / 50.1 | 0.13 / 0.19 | 97% | 97 | WebGPU (60) | WebGPU |
-| gpu | burning-ship | 1e+30 | 16.7 / 16.8 / 33.3 | 0.38 / 0.43 | 93% | 98 | WebGPU (60) | WebGPU |
-| gpu | burning-ship | 1e+96 | 16.7 / 16.8 / 16.8 | 0.38 / 0.50 | 97% | 128 | WebGPU (60) | WebGPU |
-| cpu | mandelbrot | 1e+0 | 16.7 / 16.8 / 50.0 | 0.10 / 0.14 | 0% | 269 | WASM (8 workers) (14), WASM worker (46) | WASM (8 workers) |
-| cpu | mandelbrot | 1e+3 | 16.7 / 16.7 / 16.8 | 0.11 / 0.13 | 0% | 248 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
-| cpu | mandelbrot | 1e+6 | 16.7 / 16.7 / 16.7 | 0.09 / 0.11 | 0% | 330 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
-| cpu | mandelbrot | 1e+30 | 16.7 / 16.7 / 16.8 | 0.09 / 0.11 | 0% | 248 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
-| cpu | mandelbrot | 1e+96 | 16.7 / 16.7 / 16.7 | 0.08 / 0.11 | 0% | 239 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
-| cpu | julia | 1e+0 | 16.7 / 16.7 / 16.8 | 0.16 / 0.18 | 0% | 211 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
-| cpu | julia | 1e+3 | 16.7 / 16.8 / 66.7 | 0.09 / 0.13 | 0% | 302 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
-| cpu | julia | 1e+6 | 16.7 / 33.4 / 50.0 | 0.08 / 0.11 | 0% | 288 | WASM (8 workers) (18), WASM worker (42) | WASM (8 workers) |
-| cpu | julia | 1e+30 | 16.7 / 33.3 / 66.7 | 0.08 / 0.11 | 0% | 401 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
-| cpu | julia | 1e+96 | 16.7 / 33.4 / 50.0 | 0.07 / 0.11 | 0% | 212 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
-| cpu | burning-ship | 1e+0 | 16.7 / 16.7 / 16.8 | 0.18 / 0.18 | 0% | 226 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
-| cpu | burning-ship | 1e+3 | 16.7 / 16.8 / 16.8 | 0.11 / 0.13 | 0% | 173 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
-| cpu | burning-ship | 1e+6 | 16.7 / 16.7 / 16.8 | 0.09 / 0.11 | 0% | 200 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
-| cpu | burning-ship | 1e+30 | 16.7 / 33.3 / 66.7 | 0.09 / 0.11 | 2% | 167 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
-| cpu | burning-ship | 1e+96 | 16.7 / 16.8 / 33.4 | 0.08 / 0.11 | 0% | 324 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| gpu | mandelbrot | 1e+0 | 16.7 / 16.8 / 16.8 | 0.75 / 1.00 | 100% | 65 | WebGPU (60) | WebGPU |
+| gpu | mandelbrot | 1e+3 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 65 | WebGPU (60) | WebGPU |
+| gpu | mandelbrot | 1e+6 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 63 | WebGPU (60) | WebGPU |
+| gpu | mandelbrot | 1e+30 | 16.7 / 16.8 / 16.8 | 1.00 / 1.00 | 100% | 63 | WebGPU (60) | WebGPU |
+| gpu | mandelbrot | 1e+96 | 16.7 / 16.8 / 16.8 | 1.00 / 1.00 | 100% | 63 | WebGPU (60) | WebGPU |
+| gpu | julia | 1e+0 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 64 | WebGPU (60) | WebGPU |
+| gpu | julia | 1e+3 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 64 | WebGPU (60) | WebGPU |
+| gpu | julia | 1e+6 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 64 | WebGPU (60) | WebGPU |
+| gpu | julia | 1e+30 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 64 | WebGPU (60) | WebGPU |
+| gpu | julia | 1e+96 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 64 | WebGPU (60) | WebGPU |
+| gpu | burning-ship | 1e+0 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 98% | 64 | WebGPU (60) | WebGPU |
+| gpu | burning-ship | 1e+3 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 64 | WebGPU (60) | WebGPU |
+| gpu | burning-ship | 1e+6 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 65 | WebGPU (60) | WebGPU |
+| gpu | burning-ship | 1e+30 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 65 | WebGPU (60) | WebGPU |
+| gpu | burning-ship | 1e+96 | 16.7 / 16.7 / 16.8 | 1.00 / 1.00 | 100% | 64 | WebGPU (60) | WebGPU |
+| cpu | mandelbrot | 1e+0 | 16.7 / 16.7 / 16.8 | 0.13 / 0.18 | 2% | 199 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
+| cpu | mandelbrot | 1e+3 | 16.7 / 16.7 / 16.8 | 0.11 / 0.12 | 0% | 149 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
+| cpu | mandelbrot | 1e+6 | 16.7 / 16.8 / 16.8 | 0.10 / 0.11 | 0% | 166 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| cpu | mandelbrot | 1e+30 | 16.7 / 16.7 / 16.8 | 0.10 / 0.11 | 0% | 116 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| cpu | mandelbrot | 1e+96 | 16.7 / 16.7 / 16.8 | 0.10 / 0.11 | 0% | 133 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| cpu | julia | 1e+0 | 16.7 / 16.8 / 16.8 | 0.18 / 0.18 | 0% | 149 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
+| cpu | julia | 1e+3 | 16.7 / 16.7 / 16.8 | 0.11 / 0.13 | 0% | 117 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
+| cpu | julia | 1e+6 | 16.7 / 16.7 / 16.8 | 0.10 / 0.11 | 0% | 133 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| cpu | julia | 1e+30 | 16.7 / 16.8 / 16.8 | 0.10 / 0.11 | 0% | 116 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| cpu | julia | 1e+96 | 16.7 / 16.7 / 16.8 | 0.10 / 0.11 | 0% | 132 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| cpu | burning-ship | 1e+0 | 16.7 / 16.8 / 16.8 | 0.18 / 0.18 | 0% | 100 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
+| cpu | burning-ship | 1e+3 | 16.7 / 16.8 / 16.8 | 0.11 / 0.13 | 0% | 99 | WASM (8 workers) (13), WASM worker (47) | WASM (8 workers) |
+| cpu | burning-ship | 1e+6 | 16.7 / 16.7 / 16.8 | 0.10 / 0.11 | 0% | 99 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| cpu | burning-ship | 1e+30 | 16.7 / 16.7 / 16.8 | 0.10 / 0.11 | 0% | 100 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
+| cpu | burning-ship | 1e+96 | 16.7 / 16.7 / 16.8 | 0.10 / 0.11 | 0% | 98 | WASM (8 workers) (17), WASM worker (43) | WASM (8 workers) |
