@@ -4,7 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <title>Fractal Renderer</title>
+  <title>Fractal Renderer · Explore nine fractals in your browser</title>
+  <meta name="description" content="Explore nine interactive fractals, zoom into Seahorse Valley up to 10¹⁰⁰× and share the exact view from your browser.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://kxnar.github.io/fractal-renderer/">
+  <meta property="og:title" content="Fractal Renderer">
+  <meta property="og:description" content="Explore nine fractals in your browser, from a branching fern to a miniature Mandelbrot set hidden in Seahorse Valley.">
+  <meta property="og:image" content="https://kxnar.github.io/fractal-renderer/docs/images/period-148.png">
+  <meta property="og:image:alt" content="A miniature Mandelbrot set surrounded by gold and violet filaments in Seahorse Valley.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="style.css">
   <script defer src="engine-gpu.js"></script>
@@ -57,6 +65,7 @@
       </section>
 
       <div class="pill zoom-bar" role="group" aria-label="Zoom controls">
+        <span id="zoom-hint" aria-hidden="true"><span>Scroll</span><span>Pinch</span> to zoom · Drag to pan</span>
         <button id="btn-out" type="button" aria-label="Zoom out" title="Zoom out (-)">−</button>
         <button id="btn-reset" type="button" aria-label="Reset view" title="Reset view (0)">Reset</button>
         <button id="btn-in" type="button" aria-label="Zoom in" title="Zoom in (+)">+</button>

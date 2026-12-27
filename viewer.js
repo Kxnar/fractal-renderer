@@ -1630,6 +1630,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const btnIn = $('#btn-in');
     const btnOut = $('#btn-out');
     const btnReset = $('#btn-reset');
+    const zoomHint = $('#zoom-hint');
     const btnLocations = $('#btn-locations');
     const btnLocationsClose = $('#btn-locations-close');
     const locationsPanel = $('#locations-panel');
@@ -1773,6 +1774,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function updateUI(state) {
       if (!state.view) return;
+      if (zoomHint && !zoomHint.hidden && (state.view.zoom !== 1 || panning)) zoomHint.hidden = true;
       if (selectEl && selectEl.value !== state.fractal.id) selectEl.value = state.fractal.id;
       if (statZoom) statZoom.textContent = formatZoom(state.view.zoom);
       if (statBackend) statBackend.textContent = state.backend;
