@@ -7,8 +7,9 @@ const { FRACTALS } = require('../viewer.js');
 
 async function check(browser, engine, url, phone, fallback) {
   // Firefox supports the touch, viewport and DPR settings, but not isMobile.
+  // At 1280×720 the pinch can take over 30 s on a single WASM worker (32,768 iterations).
   const profile = phone ? { ...pw.devices['iPhone 13'], isMobile: engine === 'webkit' }
-    : { viewport: fallback ? { width: 640, height: 360 } : { width: 1280, height: 720 } };
+    : { viewport: fallback ? { width: 640, height: 360 } : { width: 960, height: 540 } };
   const page = await browser.newPage({ ...profile, reducedMotion: 'reduce' });
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
