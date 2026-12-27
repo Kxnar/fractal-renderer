@@ -59,15 +59,17 @@ function formatMarkdown(data) {
   lines.push(`- **Date (UTC):** ${meta.timestamp}`);
   lines.push(`- **Commit:** \`${meta.git.commit}\` (\`${meta.git.branch}\`${meta.git.dirty ? ', dirty working tree' : ''})`);
   lines.push(`- **Machine:** ${meta.machine.cpu} (${meta.machine.logicalCores} logical cores, ${meta.machine.ramGB} GB RAM, ${meta.machine.os})`);
+  lines.push(`- **Load averages** (1, 5, 15 minutes) at start ${meta.loadStart.join(', ')} and at end ${meta.loadEnd.join(', ')}`);
   lines.push(`- **Node:** ${meta.machine.node}`);
   lines.push(`- **Browser:** Chromium ${meta.browser}`);
   lines.push(`- **GPU adapter (gpu mode):** ${interaction.adapters.gpu || 'n/a'}`);
+  lines.push(`- **Chromium launch** ${meta.chrome}`);
   lines.push(`- **Command:** \`${meta.command}\``);
   lines.push('');
 
   lines.push(`## 1. Single-thread CPU (${single.size.join('×')}, ${single.rounds} interleaved rounds)`);
   lines.push('');
-  lines.push('Full frames in Node comparing plain JS fallback against WebAssembly SIMD128 kernels on the five escape-time fractals with full WASM kernels (byte-for-byte identical RGBA output on these scenes; `tree` runs JS on both sides and deep `fern`/`sierpinski` share JS traversal and are excluded).');
+  lines.push('Full frames in Node on five escape-time maps. At most 0.5% of pixels may differ by more than two RGB levels and at most 1% of full 12×12 blocks may differ by more than eight levels in a channel mean.');
   lines.push('');
   lines.push('| Fractal | Zoom | JS median (ms) | JS IQR (ms) | WASM median (ms) | WASM IQR (ms) | Speedup |');
   lines.push('|---|---:|---:|---:|---:|---:|---:|');
@@ -81,7 +83,7 @@ function formatMarkdown(data) {
   lines.push(`## 2. Worker Pool in Chromium (${workers.size.join('×')}, ${workers.rounds} interleaved rounds)`);
   lines.push('');
   if (workers.parallelVerified) {
-    lines.push(`Dispatch through pixel assembly in Chromium comparing 1 WASM worker against ${workers.workers} active WASM workers with interleaved horizontal strips (identical SHA-256 output).`);
+    lines.push(`Dispatch through pixel assembly in Chromium comparing 1 WASM worker against at least ${workers.workers} responding WASM workers with interleaved horizontal strips (identical SHA-256 output).`);
   } else {
     lines.push('Fewer than 2 workers ran in parallel on this host configuration, so pool speedup ratios are omitted (`n/a`).');
   }
@@ -98,7 +100,7 @@ function formatMarkdown(data) {
 
   lines.push(`## 3. Interactive Zoom (${interaction.size.join('×')}, dpr ${interaction.dpr}, 60 wheel frames/depth)`);
   lines.push('');
-  lines.push('`dt` is inter-frame duration; `detail` is source texels per CSS pixel actually painted (1.00 = native); `exact` is share of frames painted from a render matching the exact camera geometry (not a numerical accuracy check); `settle` is last input to settled full-resolution frame (includes 60 ms debounce).');
+  lines.push('`dt` measures animation callback intervals. `detail` counts source texels per CSS pixel. `exact` measures how often the last draw rectangle matched the viewport. It says nothing about numerical accuracy. `settle` runs from the last sampled frame to viewer settlement, including the debounce. GPU presentation can finish later.');
   lines.push('');
   lines.push('| Mode | Fractal | Start zoom | dt p50 / p95 / max (ms) | detail p10 / p50 | Exact | Settle (ms) | Zoom backends | Settled backend |');
   lines.push('|---|---|---:|---:|---:|---:|---:|---|---|');
@@ -124,6 +126,7 @@ function formatCompactJson(data) {
 }
 
 async function main() {
+  const loadStart = os.loadavg();
   const committed = hasFlag('write-committed');
   const defaultDir = committed ? 'bench' : 'bench/local';
   const outJson = path.resolve(ROOT, parseArg('out-json', `${defaultDir}/results.json`));
@@ -146,6 +149,9 @@ async function main() {
     meta: {
       timestamp: new Date().toISOString(),
       command,
+      loadStart,
+      loadEnd: os.loadavg(),
+      chrome: process.env.CHROME ? (process.env.CI ? 'CHROME executable' : 'CHROME executable with Vulkan flags for interaction') : 'Playwright default',
       git: gitInfo(),
       machine: machineInfo(),
       browser: interaction.browserVersion || workers.browserVersion,

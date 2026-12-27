@@ -38,16 +38,13 @@ function injectBenchHarness(viewerSrc) {
             const orig = worker.onmessage;
             worker.onmessage = ({ data }) => {
               worker.onmessage = orig;
-              resolve({ pixels: data.result, ms: performance.now() - t0, workersUsed: 1 });
+              resolve({ pixels: data.result, ms: performance.now() - t0 });
             };
             worker.postMessage(job);
             return;
           }
           job.started = t0;
-          __benchHook = (j, pixels) => {
-            const used = typeof j._parallel === 'number' && j._parallel >= 2 ? j._parallel : 1;
-            resolve({ pixels, ms: performance.now() - t0, workersUsed: used });
-          };
+          __benchHook = (_, pixels) => resolve({ pixels, ms: performance.now() - t0 });
           if (worker) {
             inFlight = job;
             if (!parallelRender(job)) {
@@ -57,7 +54,7 @@ function injectBenchHarness(viewerSrc) {
           } else {
             const pixels = renderJob(job);
             __benchHook = null;
-            resolve({ pixels, ms: performance.now() - t0, workersUsed: 0 });
+            resolve({ pixels, ms: performance.now() - t0 });
           }
         });
       },
@@ -88,9 +85,11 @@ async function runWorkersBench({ rounds = 5, silent = false } = {}) {
       window.__activeStripWorkers = new Set();
       const NativeWorker = window.Worker;
       window.Worker = class InstrumentedWorker extends NativeWorker {
-        postMessage(msg, transfer) {
-          if (msg && msg.__p) window.__activeStripWorkers.add(this);
-          return super.postMessage(msg, transfer);
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('message', e => {
+            if (e.data?.__p) window.__activeStripWorkers.add(this);
+          });
         }
       };
     });
@@ -103,7 +102,6 @@ async function runWorkersBench({ rounds = 5, silent = false } = {}) {
     const scenes = [...fixtures, ['burning-ship', 0.069, '-2.0', '0.0'], ['tricorn', 2.94, '-2.0', '0.0']];
     const rows = [];
     let minPoolWorkers = Infinity;
-    let maxPoolWorkers = 0;
 
     for (const [id, initial, x, y] of scenes) {
       for (const zoom of [1024, 1e100]) {
@@ -122,7 +120,7 @@ async function runWorkersBench({ rounds = 5, silent = false } = {}) {
           job.fy = String(fixed(y));
         }
         const times = [[], []];
-        let sceneWorkers = 0;
+        let sceneWorkers = Infinity;
         for (let i = -1; i < rounds; i++) {
           const pair = [];
           for (const k of [i & 1, 1 - (i & 1)]) {
@@ -135,17 +133,17 @@ async function runWorkersBench({ rounds = 5, silent = false } = {}) {
                   j.fx = BigInt(j.fx);
                   j.fy = BigInt(j.fy);
                 }
-                const { pixels, ms, workersUsed } = await window.__workerBench.runFrame(j, serial);
+                const { pixels, ms } = await window.__workerBench.runFrame(j, serial);
                 const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', pixels))).join(',');
-                const observed = serial ? 1 : Math.max(window.__activeStripWorkers.size, 0);
-                return { ms, hash, workers: serial ? 1 : observed || workersUsed };
+                // A serial fallback returns one buffer without a strip flag.
+                const observed = Math.max(window.__activeStripWorkers.size, 1);
+                return { ms, hash, workers: observed };
               },
               { job, serial }
             );
             if (!serial && i >= 0) {
-              sceneWorkers = Math.max(sceneWorkers, pair[k].workers);
+              sceneWorkers = Math.min(sceneWorkers, pair[k].workers);
               minPoolWorkers = Math.min(minPoolWorkers, pair[k].workers);
-              maxPoolWorkers = Math.max(maxPoolWorkers, pair[k].workers);
             }
             if (i >= 0) times[k].push(pair[k].ms);
           }
@@ -166,8 +164,9 @@ async function runWorkersBench({ rounds = 5, silent = false } = {}) {
         }
       }
     }
-    const workersReported = maxPoolWorkers;
-    const parallelVerified = minPoolWorkers >= 2 && maxPoolWorkers >= 2;
+    const workersReported = minPoolWorkers;
+    const parallelVerified = minPoolWorkers >= 2;
+    if (!parallelVerified) for (const row of rows) row.speedup = null;
     if (!silent && !parallelVerified) {
       console.log('NOTE: Fewer than 2 workers ran in parallel (hardwareConcurrency limit); pool speedup omitted.');
     }

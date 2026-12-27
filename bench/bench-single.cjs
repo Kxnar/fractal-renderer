@@ -1,7 +1,7 @@
 'use strict';
 
 // Single-thread CPU benchmark in Node: JS fallback vs WASM SIMD128 kernels.
-// Interleaves JS and WASM on every round and asserts byte-for-byte equality on the
+// Interleaves JS and WASM on every round and checks pixel and block tolerances on the
 // five escape-time fractals that execute full WASM SIMD128 kernels (tree runs JS on
 // both sides and deep fern/sierpinski share JS traversal, so they are excluded here).
 // Usage: node bench/bench-single.cjs [--rounds 7]
