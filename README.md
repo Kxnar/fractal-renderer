@@ -26,7 +26,7 @@ Full 801×451 frames at 10¹⁰⁰×, measured from dispatch to pixel assembly. 
 | Burning Ship | 32.1 ms | 8.9 ms | 3.61× |
 | Tricorn | 30.7 ms | 7.1 ms | 4.32× |
 
-Medians of five alternating rounds at `7595371` on a Ryzen 7 5700U laptop, Linux and Chromium 148. One-minute load was 1.43 at the start and 2.09 at the end on 16 logical CPUs.
+Medians of five alternating rounds at [`7595371`](https://github.com/Kxnar/fractal-renderer/commit/7595371fb155ac9227e926e5b77ff724bfe096c3) on a Ryzen 7 5700U laptop, Linux and Chromium 148. One-minute load was 1.43 at the start and 2.09 at the end on 16 logical CPUs.
 
 On the laptop's integrated GPU, one 60-frame 1920×1080 wheel zoom from each of five depths on Mandelbrot, Julia and Burning Ship never went longer than 16.8 ms between animation frames. Median preview detail was one source texel per CSS pixel. The WASM fallback kept the same frame intervals with previews at roughly 0.1 to 0.2 texels per CSS pixel.
 
@@ -45,6 +45,8 @@ The five escape-time maps can use WebGPU, WebGL2 or CPU workers. Deep Newton and
 On Linux, Chromium, Firefox and Playwright’s WebKit build passed desktop and touch checks. The iPhone 13 profile uses a 3× pixel ratio. Firefox emulates the viewport and touch input without mobile layout emulation. Firefox and WebKit used WebGL2, with separate checks for WASM and JavaScript fallback. Pinch and tab visibility changes were simulated. Real iPhones, Safari and Android devices remain untested.
 
 ## Reproduce
+
+The viewer needs only a browser. The tests use Node.js 22 and Playwright. On Linux, WebKit also needs host libraries including ICU, libxml2 and Flite. CI uses `npx playwright install --with-deps webkit` on Ubuntu. To check Firefox alone, run `npm run test:smoke -- firefox` after installing that browser.
 
 ```sh
 npm ci
