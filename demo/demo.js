@@ -1,25 +1,42 @@
 'use strict';
 
 const $ = selector => document.querySelector(selector);
+// Draw the Mandelbrot silhouette once at the mark's backing resolution.
+function drawMark(canvas) {
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#17181a';
+  for (let row = 0; row < canvas.height; row++) {
+    for (let col = 0; col < canvas.width; col++) {
+      const cx = col / 52 - 2.05, cy = (row - 60) / 52;
+      let x = 0, y = 0;
+      for (let i = 0; i < 60 && x*x + y*y < 4; i++) {
+        [x, y] = [x*x - y*y + cx, 2*x*y + cy];
+      }
+      if (x*x + y*y < 4) ctx.fillRect(col, row, 1, 1);
+    }
+  }
+}
+drawMark($('#mark'));
+
 const stages = {
   preview: {
-    title: 'Skip work in smooth areas',
-    text: 'The JavaScript preview checks the corners of small squares. Where neighbouring colours change gently, it fills the space between samples instead of tracing every pixel.',
+    title: 'JavaScript preview',
+    text: 'The original loop visits every pixel. The preview samples the corners of a block first and fills in the gaps where the values are close.',
     commit: '86fa6fd',
   },
   wasm: {
-    title: 'Calculate pixels together',
-    text: 'The same preview idea moved into C compiled to WebAssembly. SIMD instructions let a CPU work on several values at once while a worker keeps the page responsive.',
+    title: 'WebAssembly SIMD',
+    text: 'The C code uses SIMD instructions to process pairs of double-precision values. Both versions run in web workers.',
     commit: '6f0eab1',
   },
   webgl2: {
-    title: 'Share one precise path',
-    text: 'WebGL2 runs a shader across the image. The CPU calculates one precise path through the set, then the GPU tracks how nearby pixels drift away from it.',
+    title: 'WebGL2',
+    text: 'The CPU computes a high-precision orbit at the centre of the image. A shader on the GPU tracks how far each pixel’s orbit differs from it.',
     commit: '56e9297',
   },
   webgpu: {
-    title: 'Give difficult pixels another pass',
-    text: 'WebGPU shares the reference path too. Once the camera stops, the renderer can revisit sensitive pixels that lost precision during the first pass.',
+    title: 'WebGPU',
+    text: 'A compute shader distributes pixels across the GPU. When the zoom stops, the renderer retries pixels where rounding may have changed the result.',
     renderer: '1a64aa2',
   },
 };
@@ -164,6 +181,7 @@ function tick(now) {
 
 function pause() {
   playing = false;
+  play.classList.remove('playing');
   cancelAnimationFrame(pendingFrame);
   play.textContent = position === 1 ? 'Replay' : 'Play';
   refresh();
@@ -209,6 +227,7 @@ play.onclick = () => {
   if (position === 1) position = 0;
   if (!position) resetCounts();
   playing = true;
+  play.classList.add('playing');
   play.textContent = 'Pause';
   lastTick = performance.now();
   pendingFrame = requestAnimationFrame(tick);
