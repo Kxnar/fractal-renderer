@@ -292,7 +292,8 @@ function fieldPlan(kind){
 // Render escape-time and Newton fields into a canvas the viewer can composite
 // directly. Point-density fields and deep Newton views stay on the CPU.
 window.KX = window.KX || {};
-KX.fieldGPU=(()=>{
+// The comparison page pins a backend so fallback frames cannot be mislabelled.
+KX.createFieldGPU=function(preferred){
   const ids=['dendrite','julia','mandelbrot','burning-ship','tricorn','newton'];
   const NEWTON=5,ROW=1024,SLOTS=17,ROUND=32;
   const canvas=()=>document.createElement('canvas');
@@ -977,11 +978,11 @@ KX.fieldGPU=(()=>{
     if(backend)return;
     if(starting){if(onReady&&!waiters.includes(onReady))waiters.push(onReady);return startPromise;}
     if(attempt>=2)return;
-    if(attempt===0&&navigator.gpu){
+    if(attempt===0&&preferred!=='webgl2'&&navigator.gpu){
       if(onReady)waiters.push(onReady);
       starting=true;attempt=1;
       startPromise=webgpu().then(res=>{backend=res||null;}).catch(()=>{backend=null;}).then(()=>{
-        if(!backend&&attempt<2){
+        if(!backend&&attempt<2&&preferred!=='webgpu'){
           attempt=2;
           try{backend=webgl()||null}catch{backend=null}
         }
@@ -989,6 +990,7 @@ KX.fieldGPU=(()=>{
       });
       return startPromise;
     }
+    if(preferred==='webgpu')return;
     attempt=2;
     try{backend=webgl()||null}catch{backend=null}
     held=null;
@@ -1238,4 +1240,5 @@ KX.fieldGPU=(()=>{
       return Promise.resolve().then(()=>Promise.all([mine.prepare(programId(id)),mine.prepare('shade')]))
         .catch(()=>fail(mine.target));
     }};
-})();
+};
+KX.fieldGPU=KX.createFieldGPU();

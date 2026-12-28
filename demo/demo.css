@@ -1,0 +1,75 @@
+:root {
+  color-scheme: dark;
+  --ink: #faf3e9;
+  --muted: #c1b9cd;
+  --accent: #ffc493;
+  --line: #3c3549;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: #100e16;
+  color: var(--ink);
+}
+* { box-sizing: border-box }
+body { margin: auto; width: min(1090px, 92%) }
+header, nav, .brand, figcaption, .controls, .dive {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+header { padding: 20px 0; border-bottom: 1px solid var(--line) }
+.brand { gap: 10px; color: var(--ink); font-weight: 650; font-size: 19px }
+svg { width: 34px; fill: var(--accent) }
+nav { gap: 32px }
+nav a { font-size: 15px; font-weight: 650 }
+nav span { display: block; color: var(--muted); font-size: 14px; font-weight: 400 }
+a, summary { color: var(--accent); text-decoration: none; cursor: pointer }
+a:hover, summary:hover { text-decoration: underline }
+h1 { font: 400 clamp(42px, 6vw, 76px)/1.05 Georgia, serif; letter-spacing: -.045em; margin: 32px 0 10px }
+em { color: var(--accent) }
+p { color: var(--muted); margin: 0 0 14px }
+.intro { font-size: 17px; margin-bottom: 24px }
+#stages, .pair, .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px }
+#stages { grid-template-columns: repeat(4,1fr); gap: 4px; padding: 4px; background: #211c2b; border-radius: 10px }
+button {
+  font: 600 15px system-ui, sans-serif;
+  background: transparent;
+  color: var(--muted);
+  border: 0;
+  border-radius: 7px;
+  min-height: 44px;
+  cursor: pointer;
+}
+button:enabled:hover { background: #433952; color: white }
+button[aria-pressed=true] { color: white; background: #584573 }
+button:disabled { opacity: .6; cursor: default }
+figure { margin: 0; min-width: 0 }
+figcaption { margin: 18px 0 9px; font-weight: 600 }
+strong { font-weight: inherit }
+figcaption span, output { color: var(--accent); font: 14px ui-monospace, monospace }
+canvas { display: block; width: 100%; background: #211c2b; border-radius: 8px }
+.controls { gap: 22px; margin: 18px 0 }
+#play { width: 104px; color: #21172c; background: var(--accent) }
+#play:enabled:hover { background: #ffe2bf }
+input { flex: 1; min-width: 0; height: 38px; accent-color: var(--accent); cursor: pointer }
+output { text-align: right; width: 6ch }
+#status:empty { display: none }
+.notes { border-top: 1px solid var(--line); padding: 24px 0; gap: 6% }
+h2 { font-size: 20px; margin: 0 0 8px }
+details p { margin-top: 12px }
+.dive { margin-bottom: 40px; padding: 20px 0; border-top: 1px solid var(--line); font: 26px Georgia, serif }
+@media (max-width: 720px) {
+  header { display: block; padding: 12px 0 }
+  .brand { justify-content: start; font-size: 17px }
+  svg { width: 26px }
+  nav { gap: 8px; margin-top: 10px }
+  nav span { font-size: 12px }
+  h1 { margin-top: 20px; font-size: clamp(32px, 9.8vw, 54px) }
+  .intro { font-size: 15px; margin-bottom: 15px }
+  #stages { grid-template-columns: repeat(2,1fr) }
+  .pair { gap: 8px }
+  figcaption { display: block; margin-top: 12px; font-size: 14px }
+  figcaption span { display: block; font-size: 12px }
+  .controls { gap: 10px; margin: 12px 0 }
+  #play { width: 75px }
+  .notes { grid-template-columns: 1fr; gap: 24px; padding: 16px 0 }
+  .dive { font-size: 21px }
+}

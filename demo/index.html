@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#100e16">
+  <title>Fractal Renderer · The same zoom, four ways</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="demo.css">
+  <script defer src="../engine.js"></script>
+  <script defer src="../engine-gpu.js"></script>
+  <script defer src="demo.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="../"><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="21" cy="20" r="11"/><circle cx="6" cy="20" r="4"/><circle cx="19" cy="5" r="4"/><circle cx="19" cy="35" r="4"/></svg>Fractal Renderer</a>
+    <nav aria-label="GitHub repositories">
+      <a href="https://github.com/Kxnar/fractal-renderer">GitHub ↗ <span>Renderer &amp; tests</span></a>
+      <a href="https://github.com/Kxnar/kxnar.github.io">GitHub ↗ <span>Portfolio &amp; early versions</span></a>
+    </nav>
+  </header>
+  <main>
+    <h1>One zoom, <em>four ways.</em></h1>
+    <p class="intro">Watch the first JavaScript renderer race a later version through the Mandelbrot set. Both draw live on your device.</p>
+    <div id="stages" role="group" aria-label="Compare the original with">
+      <button data-stage="preview">JS preview</button>
+      <button data-stage="wasm">WebAssembly</button>
+      <button data-stage="webgl2">WebGL2</button>
+      <button data-stage="webgpu">WebGPU</button>
+    </div>
+    <section class="pair" aria-label="Live comparison">
+      <figure>
+        <figcaption>Original JS <span id="first-count">Loading…</span></figcaption>
+        <canvas width="480" height="300" id="first" aria-label="Original Mandelbrot render"></canvas>
+      </figure>
+      <figure>
+        <figcaption><strong id="stage"></strong> <span id="next-count">Loading…</span></figcaption>
+        <canvas width="480" height="300" id="next" aria-label="Selected Mandelbrot render"></canvas>
+      </figure>
+    </section>
+    <div class="controls">
+      <button id="play" disabled>Play</button>
+      <input id="position" aria-label="Zoom position" type="range" min="0" max="1000" value="0">
+      <output for="position">1×</output>
+    </div>
+    <p id="status" role="status"></p>
+    <section class="notes">
+      <div>
+        <h2 id="title"></h2>
+        <p id="explanation"></p>
+        <a id="source">View implementation ↗</a>
+      </div>
+      <div>
+        <h2>What the counts mean</h2>
+        <p>Each side follows the same clock. We count new images drawn during playback on this device. A slower renderer skips ahead when it’s ready. Results depend on your browser, screen refresh rate and the work each version does.</p>
+        <details><summary>How the comparison works</summary>
+          <p>The <a href="https://github.com/Kxnar/kxnar.github.io/commit/a99ea94">first renderer</a> calculates every pixel. The CPU versions run their original code in workers. Both GPU options use the current engine, which adjusts resolution during motion. All versions draw at 480 × 300 when paused. Colours and detail vary as the maths changed.</p>
+          <p>This page supplies the camera and playback controls. The original site also learned to <a href="https://github.com/Kxnar/kxnar.github.io/commit/6a205f9">keep a wider image</a> for zooming out and <a href="https://github.com/Kxnar/kxnar.github.io/commit/0ecc6d6">discard stale frames</a> on reversals. A later change <a href="https://github.com/Kxnar/kxnar.github.io/commit/3cf6ba0">kept more of the image in reserve</a> while panning. Those viewer changes aren’t measured here.</p>
+        </details>
+      </div>
+    </section>
+    <a class="dive" href="../#dive=period-148">Explore the full deep zoom <span>↗</span></a>
+  </main>
+</body>
+</html>
