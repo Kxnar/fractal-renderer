@@ -17,6 +17,13 @@ done
 git -C "$PORTFOLIO" show 6f0eab1:ink/astral-kernels.wasm > 6f0eab1.wasm
 ```
 
-The demo owns the camera, frame scheduling and controls. Both GPU stages use
-the standalone engine. To add a geometry comparison later, supply a shared
-camera for that shape and a matching historical worker before adding a stage.
+The demo owns the camera, frame scheduling and controls. The three archived
+kernels above are unchanged. All nine scenes use the original JavaScript
+worker on the left. The right side offers the historical preview and, except
+for Tree, the historical WebAssembly build. That build still drew Tree in
+JavaScript.
+
+The five escape-time fractals and Newton can also use WebGL2 or WebGPU.
+Fern, Tree and Sierpiński compare the current CPU and WebGPU motion paths.
+Their paused images use the current CPU renderer. The 12× limit keeps the
+original fixed-depth tree and new tree on the same geometry.

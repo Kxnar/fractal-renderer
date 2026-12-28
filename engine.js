@@ -436,7 +436,8 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
   }
 
   if(bands)throw new Error("WASM bands unavailable");
-  const pixels=points||probeOnly||(wasm&&(id==='fern'||id==='sierpinski'))?null:new Uint8ClampedArray(w*h*4);
+  const emit=arguments[0].geometryPlan;
+  const pixels=emit||points||probeOnly||(wasm&&(id==='fern'||id==='sierpinski'))?null:new Uint8ClampedArray(w*h*4);
 
   // Separate pure helpers keep each hot loop small and monomorphic for JITs.
   function fillBg(pxs,w,h,cx,cy,unit,preview){
@@ -504,7 +505,13 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
     // Clip long branches before conversion, even when their endpoints
     // are millions of viewport widths away.
     function segment(x,y,dx,dy){
-      if(abs(x)>W+abs(dx)||abs(y)>H+abs(dy))return;
+      const tx=x+dx,ty=y+dy;
+      if((x<-W&&tx<-W)||(x>W&&tx>W)||(y<-H&&ty<-H)||(y>H&&ty>H))return;
+      // Most short branches are wholly inside the viewport.
+      if(x>=-W&&x<=W&&tx>=-W&&tx<=W&&y>=-H&&y<=H&&ty>=-H&&ty<=H){
+        raster(px(x)+w/2,px(y)+h/2,px(dx),px(dy));
+        return;
+      }
       let lo=0n,hi=Q;
       for(const [p,d,r] of [[x,dx,W],[y,dy,H]]){
         if(!d)continue;
@@ -515,23 +522,36 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
       if(lo>=hi)return;
       const u=px(x+dx*lo/Q)+w/2,v=px(y+dy*lo/Q)+h/2;
       const du=px(dx*(hi-lo)/Q),dv=px(dy*(hi-lo)/Q);
+      raster(u,v,du,dv);
+    }
+    function raster(u,v,du,dv){
       const steps=Math.ceil(Math.hypot(du,dv)*2);
+      if(emit){emit(du,dv,u,v,0,0,steps,true);return}
       for(let i=0;i<steps;i++)dot(u+du*i/steps,v+dv*i/steps,1.4);
     }
     if(id==='tree'){
       const stack=[[-fx,fixed(1.2)-fy,fixed(.86),0,0]];
       const cutoff=fixed(span*.0025);
+      // A branch vector depends only on its depth and integer angle.
+      const vectors=mem.treeVectors||(mem.treeVectors=[]);
       let visited=0;
       while(stack.length&&visited++<60000){
         const [x,y,len,angle,depth]=stack.pop();
         if(abs(x)>W+len*4n||abs(y)>H+len*4n)continue;
-        const theta=angle*Math.PI/180;
-        const dx=len*fixed(Math.sin(theta))/Q,dy=-len*fixed(Math.cos(theta))/Q;
+        const level=vectors[depth]||(vectors[depth]=new Map());
+        let vec=level.get(angle);
+        if(!vec){
+          const theta=angle*Math.PI/180;
+          vec=[len*fixed(Math.sin(theta))/Q,-len*fixed(Math.cos(theta))/Q,len*685n/1000n];
+          level.set(angle,vec);
+        }
+        const [dx,dy,next]=vec;
         segment(x,y,dx,dy);
         if(len<cutoff)continue;
         // Keep the original first 12 forks, continuing at the last angle.
         const spread=Math.max(30,52-2*depth);
-        for(const sign of [-1,1])stack.push([x+dx,y+dy,len*685n/1000n,angle+sign*spread,depth+1]);
+        const tx=x+dx,ty=y+dy;
+        stack.push([tx,ty,next,angle-spread,depth+1],[tx,ty,next,angle+spread,depth+1]);
       }
       return;
     }
@@ -541,16 +561,42 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
       [20,-26,0,23,22,160,.07],[-15,28,0,26,24,44,.07]]:
       [[50,0,-68,0,50,56,1/3],[50,0,68,0,50,56,1/3],[50,0,0,0,50,-62,1/3]];
     const transforms=maps.map(row=>row.slice(0,6).map(BigInt));
-    const stack=[fern?[fixed(.245),0n,fixed(-.0392)-fx,0n,fixed(-.245),fixed(1.225)-fy,0]:
+    let stack=[fern?[fixed(.245),0n,fixed(-.0392)-fx,0n,fixed(-.245),fixed(1.225)-fy,0]:
       [Q,0n,-fx,0n,Q,-fy,0]];
     const leaves=[];
     let peak=-Infinity,visited=0;
     const cutoff=fixed(span*(fern ? .22:.65));
+    // Reuse the search above the visible fronds during deep zooms. Stop
+    // before the first decision that could change in a 64x wider viewport.
+    // Preserve traversal order and the visit cap, even across time slices.
+    const prior=emit&&fern&&mem.frontier;
+    let pad=64n;
+    if(prior&&cutoff<=prior.cutoff&&abs(fx-prior.fx)+W<=prior.W&&abs(fy-prior.fy)+H<=prior.H){
+      visited=prior.visited;
+      stack=prior.stack.map(([a,b,e,c,d,f,p])=>[a,b,e+(prior.fx-fx),c,d,f+(prior.fy-fy),p]);
+      if(cutoff*pad>prior.cutoff||abs(fx-prior.fx)+W*pad>prior.W||abs(fy-prior.fy)+H*pad>prior.H)pad=1n;
+    }
+    let saving=emit&&fern&&pad>1n;
+    function checkpoint(node){
+      if(!saving)return;
+      saving=false;
+      const rest=stack.slice();
+      if(node)rest.push(node);
+      mem.frontier={fx,fy,W:W*pad,H:H*pad,cutoff:cutoff*pad,visited:visited-1,stack:rest};
+    }
     while(stack.length&&visited++<30000){
-      const [a,b,e,c,d,f,logP]=stack.pop();
+      if(emit&&!(visited%128)&&performance.now()>emit.deadline){checkpoint();return false}
+      const node=stack.pop();
+      const [a,b,e,c,d,f,logP]=node;
       const rx=fern?3n*abs(a)+5n*abs(b):2n*(abs(a)+abs(b));
       const ry=fern?3n*abs(c)+5n*abs(d):2n*(abs(c)+abs(d));
-      if(abs(e+(fern?5n*b:0n))>W+rx||abs(f+(fern?5n*d:0n))>H+ry)continue;
+      const dx=abs(e+(fern?5n*b:0n)),dy=abs(f+(fern?5n*d:0n));
+      if(dx>W+rx||dy>H+ry){
+        if(saving&&dx<=W*pad+rx&&dy<=H*pad+ry)checkpoint(node);
+        continue;
+      }
+      if(saving&&((rx<cutoff*pad&&ry<cutoff*pad)||
+         (abs(e)<=W*pad+abs(b*16n/10n)&&abs(f)<=H*pad+abs(d*16n/10n))))checkpoint(node);
       if(rx<cutoff&&ry<cutoff){
         leaves.push([px(a),px(b),px(e)+w/2,px(c),px(d),px(f)+h/2,logP]);
         peak=Math.max(peak,logP);continue;
@@ -566,6 +612,10 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
     for(const leaf of leaves)total+=Math.exp(leaf[6]-peak);
     let seed=29173,x=0,y=0;
     const samples=Math.min(preview?160000:2400000,w*h*3);
+    if(emit){
+      for(const [a,b,e,c,d,f,p] of leaves)emit(a,b,e,c,d,f,Math.round(samples*Math.exp(p-peak)/total));
+      return;
+    }
     if(wasm){
       const {ex,memory,ensure}=wasm;
       const hitsPtr=hits.byteOffset,leavesPtr=(hitsPtr+hits.byteLength+15)&~15;
@@ -635,7 +685,8 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
           const invC=1/count,dpx=dx*invUnit*invC,dpy=dy*invUnit*invC;
           let px=x*invUnit+ox+dpx*i0,py=y*invUnit+oy+dpy*i0;
           const jit=len*0.035*invUnit;
-          for(let i=i0;i<=i1;i++,px+=dpx,py+=dpy){
+          if(emit)emit(px,py,dpx,dpy,jit,depth,i1-i0+1);
+          else for(let i=i0;i<=i1;i++,px+=dpx,py+=dpy){
             s^=s<<13;s^=s>>>17;s^=s<<5;
             const off=((s&1023)*0.0009765625-0.5)*jit;
             const fx=px+off,fy=py+off;
@@ -677,12 +728,19 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
     const exactTotal=baseTotal*visProb;
     const budget=preview?Math.min(exactTotal,Math.max(40000,Math.min(200000,w*h*2.0))):exactTotal;
     const boost=budget<exactTotal?exactTotal/budget:1;
+    if(emit){
+      for(let i=0;i<leaves.length;i+=4){
+        const k=leaves[i+2]*invUnit;
+        emit(k,0,(leaves[i]-cx)*invUnit+hw,0,k,(leaves[i+1]-cy)*invUnit+hh,Math.round(baseTotal*leaves[i+3]));
+      }
+      return;
+    }
     const str=0.3*(boost>1?Math.pow(boost,0.75):1);
     if(wasm){
       const {ex,memory,ensure}=wasm;
       const hitsPtr=hits.byteOffset,leavesPtr=(hitsPtr+hits.byteLength+15)&~15;
       const invVis=budget/visProb,nL=leaves.length>>2;
-      ensure(leavesPtr+nL*32);
+      ensure(leavesPtr+nL*32+32+w*h);
       const lf=new Float64Array(memory.buffer,leavesPtr,nL*4);
       let cnt=0;
       for(let i=0;i<leaves.length;i+=4){
@@ -769,12 +827,16 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
     const exactTotal=baseTotal*visProb;
     const budget=preview?Math.min(exactTotal,Math.max(50000,Math.min(240000,w*h*2.4))):exactTotal;
     const boost=budget<exactTotal?exactTotal/budget:1;
+    if(emit){
+      for(const {a,b,e,c,d,f,p} of done)emit(a,b,e,c,d,f,Math.round(baseTotal*p));
+      return;
+    }
     const str=0.7*(boost>1?Math.pow(boost,0.65):1);
     if(wasm){
       const {ex,memory,ensure}=wasm;
       const hitsPtr=hits.byteOffset,leavesPtr=(hitsPtr+hits.byteLength+15)&~15;
       const invVis=budget/visProb,nL=done.length;
-      ensure(leavesPtr+nL*56);
+      ensure(leavesPtr+nL*56+32+w*h);
       const lf=new Float64Array(memory.buffer,leavesPtr,nL*7);
       let cnt=0;
       for(let i=0;i<nL;i++){
@@ -818,6 +880,13 @@ function renderField({id,w,h,span,cx,cy,zoom,preview=false,densityScale=1,fx,fy,
   }
 
   if(id==='tree'||id==='sierpinski'||id==='fern'){
+    // Motion shaders use exactly the same visible transforms as the settled image.
+    if(emit){
+      if(fx!==undefined)return deepGeometry(null);
+      if(id==='tree')return renderTree(null,w,h,cx,cy,unit,invUnit,false);
+      if(id==='sierpinski')return renderSierpinski(null,w,h,cx,cy,unit,invUnit,zoom,false);
+      return renderFern(null,w,h,cx,cy,invUnit,zoom,false);
+    }
     if(wasm&&(id==='sierpinski'||id==='fern')){
       const {ex,memory,lutRPtr,lutGPtr,lutBPtr,ensure,syncLut}=wasm;
       syncLut(id,lutR,lutG,lutB);

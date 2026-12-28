@@ -351,6 +351,9 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     let deepBudget = 8000;
     let previewBudget = 36000;
+    let geometryBudget = lowEnd ? 96000 : 240000;
+    let localBudget = 0;
+    let localSlow = 0;
     let gpuPreviewBudget = 420000;
     let moveFrame = null;
     let moving = false;
@@ -536,6 +539,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
           '\n' +
           renderField.toString() +
           '\n' +
+          (typeof renderGeometryMotion === 'function' ? renderGeometryMotion.toString() + '\n' : '') +
+          (typeof renderTreeMotion === 'function' ? renderTreeMotion.toString() + '\n' : '') +
           renderJob.toString() +
           '\nrenderField.initWasm=astralWasm;' +
           `
@@ -565,7 +570,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
               postMessage({__survey:1,frameId:data.frameId,limit});
               return;
             }
-            const result=renderJob(prevLimit?{...data,prevLimit}:data);
+            let result;
+            if(data.fullW){
+              if(data.id==='tree' && typeof renderTreeMotion==='function')result=renderTreeMotion(data);
+              else if(typeof renderGeometryMotion==='function')result=renderGeometryMotion(data);
+              data.motion=Boolean(result);
+            }
+            result ||= renderJob(prevLimit?{...data,prevLimit}:data);
             const limit=renderField._lastLimit||0;
             if(limit)lastV={id:data.id,cx:data.cx,cy:data.cy,fx:data.fx,fy:data.fy,span:data.span,limit};
             postMessage({job:data,result,ms:performance.now()-t0,limit},[result.buffer]);
@@ -840,7 +851,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     function matchDensity(job, target) {
-      if (!isGeometryFractal(job.id) || job.fx !== undefined || target.fx !== undefined) return;
+      if (job.gpu || job.motion || !isGeometryFractal(job.id) || job.fx !== undefined || target.fx !== undefined) return;
       const full = makeCPUJob(false, request);
       const density = (zoom, w, h) => Math.min(zoom * 5, 8000000 / (w * h));
       const ratio = density(target.zoom, full.w, full.h) / density(job.zoom, job.w, job.h);
@@ -942,8 +953,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     function showCache(delivered = false) {
       if (!view || (!cached && !sharp && !overviews.length)) return;
       snapshotCache();
-      if (delivered && cached && !cached.preview && cached.request === request && !viewDirty) {
-        sizeField(false);
+      if (delivered && cached && (!cached.preview || cached.localMotion) && cached.request === request && !viewDirty) {
+        sizeField(Boolean(cached.preview));
         ctx.drawImage(cache, 0, 0, width, height);
         lastDrawn = null;
         setShown(view, request);
@@ -1078,6 +1089,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (preview) budget = deepBudget;
         else if (!worker) budget = Math.min(36000, deepBudget * 4);
       }
+      const geometry = preview && worker && moving && isGeometryFractal(view.id);
+      if (geometry) budget = geometryBudget;
       const escape = !isGeometryFractal(view.id) && view.id !== 'newton';
       let jobView = view;
       if (preview && !moving && worker && escape && view.zoom > 1) {
@@ -1099,7 +1112,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (margin > 1.02) {
           const shifted = predictView(margin);
           jobView = { ...shifted, span: shifted.span * 1.08 };
-          budget = Math.min(
+          if (!geometry) budget = Math.min(
             budget,
             coveredAhead ? (view.fx !== undefined ? 14000 : 48000) : view.fx !== undefined ? 10000 : 28000
           );
@@ -1123,6 +1136,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       let densityScale = 1;
       if (preview && escape) {
         densityScale = previewDensity(w, h, jobView.span, makeCPUJob(false, req));
+      }
+      if (geometry) {
+        const full = makeCPUJob(false, req);
+        return { ...jobView, preview, request: req, w, h, fullW: full.w, fullH: full.h };
       }
       return { ...jobView, preview, request: req, w, h, densityScale };
     }
@@ -1187,6 +1204,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
 
     function classifyCPUBackend(job) {
+      if (job.motion) return 'JS worker';
       if (job._parallel) return `WASM (${job._parallel} workers)`;
       const usesWasm = job.id !== 'tree' && Boolean(worker ? wasmModule : renderField._w);
       if (worker) return usesWasm ? 'WASM worker' : 'JS worker';
@@ -1205,7 +1223,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const cost = Math.min(120, wall);
         lastPreviewMs = Math.max(cost, lastPreviewMs * 0.4 + cost * 0.6);
       }
-      if (job.preview && !job.stage && job.fx !== undefined) {
+      if (job.fullW) {
+        // Change resolution only outside the target range. Resizing the
+        // canvas and reallocating the worker's scratch space also costs time.
+        if (elapsed > 16 || elapsed < 8) {
+          const factor = Math.min(1.5, Math.max(.5, 12 / elapsed));
+          geometryBudget = Math.max(48000, Math.min(lowEnd ? 200000 : 900000, job.w * job.h * factor));
+        }
+      } else if (job.preview && !job.stage && job.fx !== undefined) {
         const dt = ms || Math.max(1, wall);
         deepBudget = Math.max(1024, Math.min(worker ? 32000 : 8000, job.w * job.h * Math.min(1.5, 24 / dt)));
       } else if (job.preview && !job.stage && worker) {
@@ -1358,7 +1383,24 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
     function drawGPU(settle, opening) {
       const gpu = window.KX?.fieldGPU;
-      if (!gpu || isGeometryFractal(view.id)) return false;
+      if (!gpu) return false;
+      if (isGeometryFractal(view.id)) {
+        if (!gpu.geometry || settle) return false;
+        // Keep final images on the reference renderer. Compile while the
+        // first worker image is in flight, even for a direct link.
+        if (opening) {
+          Promise.resolve(gpu.start(onGPUReady)).then(() => {
+            if (view && !document.hidden && isGeometryFractal(view.id)) gpu.geometry();
+          });
+          return false;
+        }
+        const job = { ...makeCPUJob(false, request), gpu: true, preview: true };
+        const t0 = performance.now();
+        const source = gpu.geometry(job);
+        if (!source) return false;
+        presentGPU(job, source, t0);
+        return true;
+      }
       const job = { ...view, ...gpuSize(), request, gpu: true };
       if (opening && !cached && view.zoom === 1 && view.fx === undefined && !gpu.canRender(job)) {
         // Bound the synchronous first paint. Deep links need the full precision path.
@@ -1432,13 +1474,43 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       return true;
     }
 
+    // A projected worker image cannot show newly exposed branches on a
+    // reversal or a switch between the two geometry algorithms at 12x.
+    // Use a small current-camera frame while it fits a fraction of a refresh.
+    // Slow devices and extreme fixed-point searches stay on the worker.
+    function drawLocalGeometry() {
+      if (!moving || !isGeometryFractal(view.id) || lowEnd || view.zoom > 1e5 || localSlow >= 3) return false;
+      // When the GPU briefly falls behind, keep projecting its last frame.
+      // Building a cold CPU renderer here can block several refreshes.
+      if (cached?.gpu || window.KX?.fieldGPU?.busy?.()) return false;
+      const tree = view.id === 'tree';
+      const render = tree ? window.renderTreeMotion : window.renderGeometryMotion;
+      if (!render) return false;
+      const full = makeCPUJob(false, request);
+      const cap = tree ? 950000 : view.id === 'fern' ? 300000 : 540000;
+      const scale = Math.min(1, Math.sqrt((localBudget || cap * .65) / (full.w * full.h)));
+      const job = { ...full, w: Math.max(1, Math.round(full.w * scale)), h: Math.max(1, Math.round(full.h * scale)),
+        fullW: full.w, fullH: full.h, preview: true, localMotion: true, motion: true };
+      const t0 = performance.now();
+      const pixels = render(job);
+      if (!pixels) return false;
+      lastBackend = 'JS';
+      lastFrameMs = performance.now() - t0;
+      display(job, pixels);
+      const dt = performance.now() - t0;
+      localSlow = dt > 15 ? localSlow + 1 : 0;
+      if (dt > 10 || dt < 5) localBudget = Math.max(80000, Math.min(cap, job.w * job.h * Math.max(.6, Math.min(1.35, 7 / dt))));
+      notify();
+      return true;
+    }
+
     function draw(preview = true, fullIfGPU = false) {
       clearTimeout(refineTimer);
       if (fieldLost || document.hidden) return false;
       viewDirty = false;
       if (preview || fullIfGPU) request++;
       const opening = fullIfGPU && !moving;
-      const accelerated = drawGPU(!preview, opening);
+      const accelerated = drawGPU(!preview, opening) || (preview && drawLocalGeometry());
       const waiting = !accelerated && opening && preview && !isGeometryFractal(view.id) &&
         (window.KX?.fieldGPU?.pending() || preparing?.id === view.id);
       if (preview && !stepZoom && !(accelerated && opening)) {
@@ -1516,6 +1588,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       viewDirty = false;
       earlyQueued = false;
       previewBudget = 36000;
+      geometryBudget = lowEnd ? 96000 : 240000;
+      localBudget = localSlow = 0;
       deepBudget = 8000;
       lastPreviewMs = 16;
       sharp = cached = null;
@@ -1653,6 +1727,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       clearTimeout(refineTimer);
       moving = true;
       moveFrame ??= requestAnimationFrame(renderMove);
+      if (view && isGeometryFractal(view.id) && (cached?.gpu || cached?.localMotion)) return;
       if (worker && !inFlight && !stepZoom && !earlyQueued && view && !bestCovering(view)) {
         earlyQueued = true;
         queueMicrotask(() => {

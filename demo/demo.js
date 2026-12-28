@@ -12,6 +12,11 @@ const stages = {
     text: 'The C code uses SIMD instructions to process pairs of double-precision values. Both versions run in web workers.',
     commit: '6f0eab1',
   },
+  motion: {
+    title: 'CPU motion',
+    text: 'The worker draws clusters of nearby points together. As the view grows, each cluster separates into finer detail.',
+    file: 'geometry-motion.js',
+  },
   webgl2: {
     title: 'WebGL2',
     text: 'The CPU computes a high-precision orbit at the centre of the image. A shader on the GPU tracks how far each pixel’s orbit differs from it.',
@@ -33,15 +38,35 @@ let lastTick;
 let pendingFrame;
 let run = 0;
 let selected;
+let preferred;
 let startupTimer;
 const gpuEngines = new Map();
 
+// Start with the whole shape and zoom towards a feature that stays visible.
+// Geometry stops at the last zoom shared with the original twelve-fork tree.
+const scenes = {
+  mandelbrot: [.005, -.7442134270891177, .13160516077378026],
+  dendrite: [1.72, -.18678125, .04703125],
+  julia: [2.06, .185078125, -.233359375],
+  'burning-ship': [.069, -1.7447280538210145, -.044537447121317214],
+  tricorn: [2.94, .294, -.6756640625],
+  newton: [2.05, 0, 0],
+  fern: [3.15, -.232629, .037279],
+  tree: [3.15, .348099, -1.16089],
+  sierpinski: [3.25, .582857, .445714],
+};
+const picker = $('#fractal');
+let id, geometry;
+const magnification = t => (geometry ? 12 : 256) ** t;
+
 function camera(t, preview) {
-  const zoom = 2 ** (8 * t);
-  return {
-    id: 'mandelbrot', w: 480, h: 300, preview, zoom, span: .005 / zoom,
-    cx: -.7442134270891177, cy: .13160516077378026,
-  };
+  const zoom = magnification(t);
+  const [span, x, y] = scenes[id];
+  // Keep the destination under a fixed screen point throughout the zoom.
+  const offset = id === 'mandelbrot' || id === 'burning-ship' ? 0 :
+    Math.min(1, .35 * span / Math.max(Math.abs(x), Math.abs(y)));
+  const pan = 1 - offset / zoom;
+  return { id, w: 480, h: 300, preview, zoom, span: span / zoom, cx: x * pan, cy: y * pan };
 }
 
 function lane(id) {
@@ -50,17 +75,28 @@ function lane(id) {
 const first = lane('first');
 const next = lane('next');
 
-function cpu(stage, side) {
+function cpu(stage, side, engine) {
   const worker = new Worker('worker.js');
   const token = run;
-  const current = () => side === first || token === run;
+  const current = () => side.worker === worker && (side === first || token === run);
+  side.worker = worker;
   side.stop = () => worker.terminate();
   worker.onerror = () => { if (current()) failed(side); };
   worker.onmessage = ({ data }) => {
     if (!current()) return;
     if (data === 'failed') return failed(side);
     if (data === 'ready') {
-      side.draw = job => worker.postMessage(job);
+      side.draw = job => {
+        if (!engine || !job.preview) return worker.postMessage(job);
+        if (engine.busy()) {
+          side.busy = false;
+          return;
+        }
+        const frame = engine.geometry(job);
+        if (!frame) return failed(side);
+        side.ctx.drawImage(frame, 0, 0, 480, 300);
+        presented(side);
+      };
       ready();
     } else {
       side.ctx.putImageData(new ImageData(data, 480, 300), 0, 0);
@@ -74,11 +110,21 @@ async function gpu(stage, token) {
   if (!gpuEngines.has(stage)) gpuEngines.set(stage, KX.createFieldGPU(stage));
   const engine = gpuEngines.get(stage);
   await engine.start();
-  await engine.prepare('mandelbrot');
   if (token !== run) return;
-  if (!engine.canRender(camera(0, false))) return failed(next);
+  if (geometry) {
+    const available = await engine.geometry();
+    if (token !== run) return;
+    if (!available) return failed(next);
+    // Count only WebGPU motion frames. Paused images use the same CPU
+    // renderer as the viewer, in a worker isolated from the original.
+    return cpu('motion', next, engine);
+  }
+  await engine.prepare(id);
+  if (token !== run) return;
+  if (!engine.canRender(camera(position, false))) return failed(next);
   next.stop = () => engine.cancel(true);
   next.draw = job => {
+    if (!engine.canRender(job)) return failed(next);
     const display = source => {
       if (token !== run) return;
       if (!source) return failed(next);
@@ -112,7 +158,8 @@ function failed(side) {
   const button = $('[data-stage="' + selected + '"]');
   button.disabled = true;
   button.setAttribute('aria-pressed', 'false');
-  const fallback = $('#stages button:enabled');
+  const fallback = $('#stages [data-stage="motion"]:enabled:not([hidden])') ||
+    $('#stages button:enabled:not([hidden])');
   if (fallback) select(fallback);
   else {
     clearTimeout(startupTimer);
@@ -144,7 +191,7 @@ function presented(side) {
 // At most one outstanding CPU job per side. Never queue old camera positions.
 function refresh() {
   slider.value = Math.round(position * 1000);
-  $('output').value = Number((2 ** (position * 8)).toFixed(1)) + '×';
+  $('output').value = Number(magnification(position).toFixed(1)) + '×';
   for (const side of [first, next]) {
     if (side.busy || !side.draw) continue;
     if (side.request?.position === position && side.request.preview === playing) continue;
@@ -190,11 +237,34 @@ function select(button) {
   $('#status').textContent = '';
   selected = button.dataset.stage;
   for (const item of $('#stages').children) item.setAttribute('aria-pressed', item === button);
-  const stage = stages[selected];
+  const stage = { ...stages[selected] };
+  if (geometry) {
+    if (selected === 'preview') stage.text = id === 'tree'
+      ? 'The preview skips branches outside the view and draws fewer points along each visible branch.'
+      : 'The preview samples visible copies of the shape and limits the number of points it draws.';
+    if (selected === 'wasm') {
+      stage.title = 'WebAssembly';
+      stage.text = 'The worker passes visible copies to a compiled C kernel that plots the points and colours the image.';
+    }
+    if (selected === 'motion' && id === 'tree') {
+      stage.file = 'tree-motion.js';
+      stage.text = 'The worker reuses the branch positions and skips whole groups of branches outside the view.';
+    }
+    if (selected === 'webgpu') {
+      stage.file = 'geometry-gpu.js';
+      stage.text = id === 'tree'
+        ? 'The CPU clips branches to the view. The GPU plots them in parallel and colours each pixel by its hit count.'
+        : 'The CPU finds visible copies of the shape. Thousands of independent walks on the GPU plot points into a shared image.';
+    }
+  } else if (id === 'newton' && selected.startsWith('web')) {
+    stage.text = 'Each pixel follows Newton’s method towards one of three roots. The GPU solves many pixels in parallel.';
+  }
   $('#stage').textContent = button.textContent;
   $('#title').textContent = stage.title;
   $('#explanation').textContent = stage.text;
-  $('#source').href = 'https://github.com/Kxnar/' + (stage.renderer
+  const source = $('#source');
+  source.textContent = stage.file ? 'View source' : 'View commit';
+  source.href = stage.file ? '../' + stage.file : 'https://github.com/Kxnar/' + (stage.renderer
     ? 'fractal-renderer/commit/' + stage.renderer : 'kxnar.github.io/commit/' + stage.commit);
   // Adapter discovery can hang even when navigator.gpu exists.
   startupTimer = setTimeout(() => { if (!next.draw) failed(next); }, 10000);
@@ -219,6 +289,35 @@ slider.oninput = () => {
   pause();
 };
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
-for (const button of $('#stages').children) button.onclick = () => select(button);
-cpu('original', first);
-select($('[data-stage="wasm"]'));
+for (const button of $('#stages').children) {
+  button.onclick = () => {
+    preferred = button.dataset.stage;
+    select(button);
+  };
+}
+
+function changeFractal() {
+  id = picker.value;
+  geometry = ['fern', 'tree', 'sierpinski'].includes(id);
+  const name = picker.selectedOptions[0].textContent;
+  $('#first').setAttribute('aria-label', 'Original ' + name + ' render');
+  $('#next').setAttribute('aria-label', 'Selected ' + name + ' render');
+  $('#geometry-note').hidden = !geometry;
+  $('header > a').href = id === 'mandelbrot' ? '../#dive=period-148' : '../#f=' + id;
+  for (const button of $('#stages').children) {
+    const key = button.dataset.stage;
+    button.hidden = key === 'motion' ? !geometry : key === 'webgl2' ? geometry : key === 'wasm' && id === 'tree';
+    button.disabled = false;
+  }
+  first.stop?.();
+  first.draw = first.request = null;
+  first.busy = false;
+  first.ctx.clearRect(0, 0, 480, 300);
+  position = 0;
+  cpu('original', first);
+  const keep = preferred && !$('[data-stage="' + preferred + '"]').hidden;
+  const stage = keep ? preferred : geometry ? 'webgpu' : 'wasm';
+  select($('[data-stage="' + stage + '"]'));
+}
+picker.onchange = changeFractal;
+changeFractal();

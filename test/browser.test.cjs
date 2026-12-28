@@ -395,6 +395,9 @@ test('no partial frames exposed while dragging on phone viewport', async () => {
 test('projected tree brightness follows branch length during zoom', async () => {
   const page = await browser.newPage({ viewport: { width: 393, height: 680 }, reducedMotion: 'reduce' });
   try {
+    // Isolate projection when neither motion renderer can draw a new tree.
+    await page.route('**/tree-motion.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+    await page.route('**/engine-gpu.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
     await page.goto(baseUrl + '/#f=tree&z=1&x=0&y=0.05');
     await page.waitForFunction(() => window.FractalViewer?.settled());
     const sample = await page.evaluate(async () => {
@@ -1237,6 +1240,59 @@ test('live dive pauses, reverses and yields the displayed camera to manual input
   }
 });
 
+test('WebGPU geometry motion follows the camera and hands back to the settled renderer', async t => {
+  const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.goto(baseUrl + '/#f=fern&x=0&y=0&z=1');
+    if (!(await page.evaluate(async () => Boolean(await navigator.gpu?.requestAdapter())))) {
+      return t.skip('WebGPU adapter unavailable');
+    }
+    await page.waitForFunction(() => window.FractalViewer?.settled());
+    for (const id of ['fern', 'sierpinski', 'tree']) {
+      const result = await page.evaluate(async id => {
+        const viewer = FractalViewer;
+        const field = document.querySelector('#field');
+        const frame = () => new Promise(requestAnimationFrame);
+        const ctx = new OffscreenCanvas(80,45).getContext('2d', { willReadFrequently: true });
+        ctx.imageSmoothingQuality = 'high';
+        function sample() {
+          ctx.drawImage(field, 0, 0, 80, 45);
+          return ctx.getImageData(0, 0, 80, 45).data;
+        }
+        viewer.select(id);
+        while (!viewer.settled()) await frame();
+        // Allow asynchronous pipeline creation, without accepting a CPU-only run.
+        for (let i = 0; i < 120; i++) {
+          viewer.move(450, 250, 0, 0, i % 2 ? .99 : 1/.99);
+          await frame();
+          if (viewer.getState().backend === 'WebGPU') break;
+        }
+        const during = viewer.getState();
+        const motion = sample();
+        while (!viewer.settled()) await frame();
+        const still = sample();
+        let total = 0, signal = 0, error = 0;
+        for (let i = 0; i < still.length; i += 4) {
+          total += Math.max(0, still[i + 1] - 15);
+          signal += Math.max(0, motion[i + 1] - 15);
+          error += Math.abs(still[i + 1] - motion[i + 1]);
+        }
+        return { during: during.backend, after: viewer.getState().backend,
+          total, ratio: signal / total, error: error / (80 * 45) };
+      }, id);
+      const label = id + ' ' + JSON.stringify(result);
+      assert.equal(result.during, 'WebGPU', label);
+      assert.match(result.after, /WASM|JS/, label);
+      assert.ok(result.total > 1000 && result.ratio > .65 && result.ratio < 1.35 && result.error < 9, label);
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
 test('demo compares live workers, keeps the camera and labels unavailable backends', async () => {
   const page = await browser.newPage({ viewport: { width: 360, height: 640 } });
   const errors = [];
@@ -1270,6 +1326,53 @@ test('demo compares live workers, keeps the camera and labels unavailable backen
     await page.waitForSelector('[data-stage="wasm"]:disabled');
     await page.waitForSelector('#play:enabled');
     assert.equal(await page.textContent('#stage'), 'JS preview');
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('demo keeps both sides on the chosen fractal and offers only applicable stages', async () => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 720 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }));
+    await page.goto(baseUrl + '/demo/index.html');
+    const ids = await page.locator('#fractal option').evaluateAll(options => options.map(o => o.value));
+    assert.deepEqual(ids.sort(), require('../viewer.js').FRACTALS.map(f => f.id).sort());
+    for (const id of ids) {
+      const geometry = ['tree', 'fern', 'sierpinski'].includes(id);
+      await page.selectOption('#fractal', id);
+      await page.waitForSelector('#play:enabled');
+      const available = await page.locator('#stages button:visible').evaluateAll(items => items.map(b => b.dataset.stage));
+      assert.deepEqual(available, [
+        'preview', ...(id === 'tree' ? [] : ['wasm']), geometry ? 'motion' : 'webgl2', 'webgpu',
+      ]);
+      if (geometry) {
+        assert.match(await page.textContent('#status'), /WebGPU is unavailable.*CPU motion/);
+      }
+      assert.equal(await page.inputValue('#position'), '0');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+      await page.click('#play');
+      await page.waitForFunction(() => ['first','next'].every(side =>
+        parseInt(document.querySelector('#' + side + '-count').textContent) > 0));
+      await page.locator('#position').evaluate(slider => {
+        slider.value = 1000;
+        slider.dispatchEvent(new Event('input'));
+      });
+      await page.waitForFunction(() => !first.busy && !next.busy);
+      assert.equal(await page.textContent('output'), geometry ? '12×' : '256×');
+      assert.ok(await page.evaluate(() => [first, next].every(side => {
+        const pixels = side.ctx.getImageData(0, 0, 480, 300).data;
+        return pixels.some((v, i) => i % 4 === 1 && v > 60);
+      })), id + ' lost its shape at the end of the zoom');
+    }
+    await page.click('[data-stage="preview"]');
+    for (const id of ['fern','julia','tree']) await page.selectOption('#fractal', id);
+    await page.waitForSelector('#play:enabled');
+    assert.equal(await page.textContent('#stage'), 'JS preview');
+    assert.equal(await page.getAttribute('#first','aria-label'), 'Original Branching Tree render');
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

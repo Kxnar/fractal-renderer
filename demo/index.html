@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="demo.css">
   <script defer src="../engine.js"></script>
   <script defer src="../engine-gpu.js"></script>
+  <script defer src="../geometry-gpu.js"></script>
   <script defer src="demo.js"></script>
 </head>
 <body>
@@ -22,12 +23,23 @@
   </header>
   <main>
     <div class="intro">
-      <h1>Mandelbrot zoom</h1>
-      <p>Seahorse Valley · 480 × 300 paused</p>
+      <h1><label for="fractal">Fractal</label></h1>
+      <select id="fractal">
+        <option value="mandelbrot">Seahorse Valley</option>
+        <option value="fern">Barnsley Fern</option>
+        <option value="tree">Branching Tree</option>
+        <option value="sierpinski">Sierpiński Triangle</option>
+        <option value="dendrite">Julia Dendrite</option>
+        <option value="julia">Julia Set</option>
+        <option value="tricorn">Tricorn</option>
+        <option value="burning-ship">Burning Ship</option>
+        <option value="newton">Newton’s Basins</option>
+      </select>
     </div>
     <div id="stages" role="group" aria-label="Compare the original with">
       <button data-stage="preview">JS preview</button>
       <button data-stage="wasm">WebAssembly</button>
+      <button data-stage="motion" hidden>CPU motion</button>
       <button data-stage="webgl2">WebGL2</button>
       <button data-stage="webgpu">WebGPU</button>
     </div>
@@ -53,8 +65,9 @@
       <p><strong id="title"></strong>. <span id="explanation"></span> <a id="source">View commit</a></p>
       <details>
         <summary>Test conditions</summary>
-        <p>Both versions share the same device and follow the same eight-second zoom. Each draws the latest position when ready. Frame counts exclude paused renders.</p>
-        <p>The <a href="https://github.com/Kxnar/kxnar.github.io/commit/a99ea94">original JavaScript</a>, JS preview and WebAssembly use historical code. WebGL2 and WebGPU use the current engine and adjust resolution during motion.</p>
+        <p>Both versions run on this device and follow the same eight-second zoom. Each draws the latest position when ready. Frame counts exclude paused renders.</p>
+        <p>Each paused canvas is 480 × 300. The <a href="https://github.com/Kxnar/kxnar.github.io/commit/a99ea94">original JavaScript</a>, JS preview and WebAssembly use historical code. CPU motion, WebGL2 and WebGPU use the current engine. GPU resolution can change during motion.</p>
+        <p id="geometry-note" hidden>These comparisons stop at 12× to keep the original geometry in view. CPU motion and WebGPU use the current CPU renderer when paused.</p>
         <p>The demo controls the camera. Changes to the original viewer’s <a href="https://github.com/Kxnar/kxnar.github.io/commit/6a205f9">preview coverage</a>, <a href="https://github.com/Kxnar/kxnar.github.io/commit/0ecc6d6">stale frame handling</a> and <a href="https://github.com/Kxnar/kxnar.github.io/commit/3cf6ba0">panning</a> are outside this test.</p>
       </details>
     </section>

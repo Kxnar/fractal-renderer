@@ -295,7 +295,7 @@ function fieldPlan(kind){
 }
 
 // Render escape-time and Newton fields into a canvas the viewer can composite
-// directly. Point-density fields and deep Newton views stay on the CPU.
+// directly. Geometry previews use a separate WebGPU pipeline. Deep Newton stays on the CPU.
 window.KX = window.KX || {};
 // The comparison page pins a backend so fallback frames cannot be mislabelled.
 KX.createFieldGPU=function(preferred){
@@ -808,10 +808,18 @@ KX.createFieldGPU=function(preferred){
       device.queue.onSubmittedWorkDone().catch(()=>fail(target));
       return true;
     }
-    return {target,prepare,save,restore,cancel,correct,asyncCompile:true,previewMs:14,ready:id=>pipelines[id]?.ready,limit:device.limits.maxTextureDimension2D,
+    let geometry;
+    return {target,prepare,save,restore,cancel,correct,
+      geometry(job){
+        if(typeof createGeometryGPU!=='function')return false;
+        geometry ||= createGeometryGPU(device,ctx,format);
+        return job ? geometry.draw(job) : geometry.ready;
+      },
+      asyncCompile:true,previewMs:14,ready:id=>pipelines[id]?.ready,limit:device.limits.maxTextureDimension2D,
       reserve:texels=>reserve(texels*16),
       upload(texel,values){device.queue.writeBuffer(storage,texel*16,values)},
       release(){
+        geometry?.release();
         counts?.destroy();storage?.destroy();
         counts=storage=shadeGroup=countGroup=group=null;
       },
@@ -1108,6 +1116,9 @@ KX.createFieldGPU=function(preferred){
   let pending=0,epoch=0,scale=.5,idle=null;
   function submit(name,rows,show,steps){
     backend.draw(name,data,rows,show);
+    return track(name,steps);
+  }
+  function track(name,steps){
     pending++;
     const from=performance.now(),mine=backend;
     return mine.finished().then(completed=>{
@@ -1221,6 +1232,23 @@ KX.createFieldGPU=function(preferred){
     }catch{fail(backend?.target)}
   }
   return {start,render,refine,canRender,pending:()=>starting,busy:()=>pending>1,
+    geometry(job){
+      if(!backend?.geometry||pending>1)return;
+      try{
+        if(!job)return backend.geometry();
+        if(Math.max(job.w,job.h)>backend.limit)return;
+        const key='motion-'+job.id;
+        job.fullPixels=job.w*job.h;
+        const budget=Math.min(2350000,rate[key]?rate[key]*14:2100000);
+        const k=SCALES.find(s=>job.w*job.h*s*s<=budget)||.125;
+        job.w=Math.max(1,Math.round(job.w*k));
+        job.h=Math.max(1,Math.round(job.h*k));
+        resize(job);
+        if(!backend.geometry(job))return;
+        track(key,job.w*job.h);
+        return backend.target;
+      }catch{fail(backend?.target)}
+    },
     // A dive can approach its destination from a much wider reference.
     // Start the landing with the same clean survey as a direct link.
     resetPlan(id){delete plans[id]},

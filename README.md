@@ -24,7 +24,7 @@ Open `index.html` directly to use the GPU or JavaScript. No build or package ins
 
 To load WebAssembly on demand, run `python3 -m http.server -b 127.0.0.1` in the project folder and open `http://127.0.0.1:8000/`.
 
-Open [the demo](http://127.0.0.1:8000/demo/) on the same server to compare the original JavaScript renderer with the JS preview, WebAssembly, WebGL2 and WebGPU.
+Open [the demo](http://127.0.0.1:8000/demo/) on the same server. Choose any of the nine fractals to compare the original JavaScript renderer with the optimisations available for that shape.
 
 [How deep zoom works](docs/deep-zoom.md) · [Boundary tests](docs/sensitive-pixels.md) · [Performance and browser tests](docs/testing.md) · [Benchmark results](bench/results.md)
 

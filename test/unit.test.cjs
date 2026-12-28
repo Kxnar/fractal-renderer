@@ -901,3 +901,45 @@ test('dive paths include the whole set and end at the original fixed-point prese
     }
   }
 });
+
+test('deep fern motion preserves visible transforms across interrupted planning, zoom, pan and reversal', () => {
+  const centerX = BigInt(-.0392 * S448) + BigInt(.245 * S448) * 640n / 241n;
+  const centerY = BigInt(1.225 * S448) - BigInt(.245 * S448) * 2400n / 241n;
+  function plan(engine, job, deadline = Infinity) {
+    const rows = [];
+    const geometryPlan = (...args) => rows.push(args);
+    geometryPlan.deadline = deadline;
+    if (engine.renderField({ ...job, geometryPlan }) === false) return null;
+    return rows;
+  }
+  const warm = loadEngine(true);
+  for (const factor of [1, 1.5, 3, 12, 8, 2, .5, .004]) {
+    const zoom = 1e90 * factor;
+    const span = 3.15 / zoom;
+    const fx = centerX + BigInt(S448 * span * .06);
+    const fy = centerY - BigInt(S448 * span * .04);
+    const job = { id: 'fern', fx, fy, cx: Number(fx) / S448, cy: Number(fy) / S448, w: 800, h: 450, zoom, span };
+    if (factor === 1) assert.equal(plan(warm, job, -1), null);
+    const expected = plan(loadEngine(false), job);
+    assert.ok(expected.length && expected.every(row => row.slice(0, 7).every(Number.isFinite)));
+    assert.deepEqual(plan(warm, job), expected);
+  }
+});
+
+test('geometry worker previews survive transfer, camera changes and a return to the same view', () => {
+  const motion = ['geometry-motion.js', 'tree-motion.js'].map(name => fs.readFileSync(path.join(ROOT, name), 'utf8'));
+  const worker = Function(ENGINE_SRC + '\n' + motion.join('\n') +
+    '\nreturn job => job.id === "tree" ? renderTreeMotion(job) : renderGeometryMotion(job);')();
+  for (const [id, span, x, y] of [
+    ['fern',3.15,-.232629,.037279],
+    ['sierpinski',3.25,.582857,.445714],
+    ['tree',3.15,.348099,-1.160890],
+  ]) {
+    const job = { id, cx:x, cy:y, zoom:3, span:span/3, w:360, h:216, fullW:720, fullH:432, preview:true };
+    const pixels = worker(job);
+    const before = structuredClone(pixels, { transfer: [pixels.buffer] });
+    const deep = worker({ ...job, zoom:24, span:span/24, fx:BigInt(x*S448), fy:BigInt(y*S448), w:320, h:192 });
+    assert.ok(deep.some((v,i) => i % 4 === 1 && v > 32), id + ' blank at 24x');
+    assert.deepEqual(worker(job), before, id + ' changed after transfer and resize');
+  }
+});

@@ -3,7 +3,7 @@
 // What a viewer sees while zooming, not just how long a single job takes.
 // Usage:
 //   node bench/bench-interaction.cjs [--mode gpu,cpu] [--ids mandelbrot,julia,burning-ship]
-//     [--size 1920x1080] [--dpr 1] [--rounds 1] [--json out.json]
+//     [--size 1920x1080] [--dpr 1] [--rounds 1] [--json out.json] [--root checkout]
 //
 // For each start depth, sends one wheel event per animation frame for 60 frames around a point
 // that keeps detail at every depth, then waits for the settled frame. Reports:
@@ -15,12 +15,28 @@
 
 const fs = require('node:fs');
 const { chromium } = require('playwright');
-const { fixtures, fixed } = require('../test/fractal-fixtures.cjs');
+const { fixtures, fixed, S: Q } = require('../test/fractal-fixtures.cjs');
 const { parseArg, quantile, startStaticServer, launchArgs } = require('./common.cjs');
 
 const scenes = Object.fromEntries(
   [...fixtures, ['burning-ship', 0.069, '-2.0', '0.0'], ['tricorn', 2.94, '-2.0', '0.0']].map(s => [s[0], s])
 );
+// Follow actual features at extreme magnification. The fern tip is the
+// fixed point of its dominant map, transformed by the renderer's binary
+// scale and translation. The tree follows alternating forks to their limit.
+let x = 0n, y = BigInt(1.2 * Q), length = BigInt(.86 * Q), angle = 0;
+for (let i = 0; length; i++) {
+  x += length * BigInt(Math.sin(angle * Math.PI / 180) * Q) / BigInt(Q);
+  y -= length * BigInt(Math.cos(angle * Math.PI / 180) * Q) / BigInt(Q);
+  length = length * 685n / 1000n;
+  angle += (i % 2 ? -1 : 1) * Math.max(30, 52 - 2 * i);
+}
+const anchors = {
+  tree: [3.15, x, y],
+  fern: [3.15, BigInt(-.0392 * Q) + BigInt(.245 * Q) * 640n / 241n,
+    BigInt(1.225 * Q) - BigInt(.245 * Q) * 2400n / 241n],
+  sierpinski: [3.25, 0n, fixed('-1.24')],
+};
 const STARTS = [1, 1e3, 1e6, 1e30, 1e96];
 
 async function runInteractionBench({
@@ -31,8 +47,9 @@ async function runInteractionBench({
   dpr = 1,
   rounds = 1,
   silent = false,
+  root,
 } = {}) {
-  const server = await startStaticServer();
+  const server = await startStaticServer(root);
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   const browser = await chromium.launch({
     executablePath: process.env.CHROME || undefined,
@@ -90,7 +107,10 @@ async function runInteractionBench({
       if (!silent) console.log(`\n${mode} ${width}x${height} dpr ${dpr} adapter ${backend}`);
 
       for (const id of ids) {
-        const [, span, sx, sy] = scenes[id];
+        const anchor = anchors[id];
+        const [, span, sx, sy] = anchor
+          ? [id, anchor[0], Number(anchor[1]) / Q, Number(anchor[2]) / Q]
+          : scenes[id];
         const runs = [];
         for (let r = 0; r < rounds; r++) {
           const opened = await page.evaluate(async id => {
@@ -115,7 +135,7 @@ async function runInteractionBench({
               };
               for (const start of starts) {
                 const target = { id, zoom: start, span: span / start, cx: +sx, cy: +sy };
-                if (start > 1e5) {
+                if (start > 1e5 || (start > 12 && ['fern', 'tree', 'sierpinski'].includes(id))) {
                   target.fx = BigInt(fx);
                   target.fy = BigInt(fy);
                 }
@@ -160,7 +180,7 @@ async function runInteractionBench({
               }
               return out;
             },
-            { id, span, sx, sy, fx: String(fixed(sx)), fy: String(fixed(sy)), starts: STARTS }
+            { id, span, sx, sy, fx: String(anchor?.[1] ?? fixed(sx)), fy: String(anchor?.[2] ?? fixed(sy)), starts: STARTS }
           );
           runs.push({ opened, segments });
         }
@@ -235,6 +255,7 @@ async function runInteractionBench({
 if (require.main === module) {
   const [width, height] = parseArg('size', '1920x1080').split('x').map(Number);
   runInteractionBench({
+    root: parseArg('root', undefined),
     modes: parseArg('mode', 'gpu,cpu').split(','),
     ids: parseArg('ids', 'mandelbrot,julia,burning-ship').split(','),
     width,

@@ -22,7 +22,7 @@ On the laptop's integrated GPU, one 60-frame 1920×1080 wheel zoom from each of 
 
 ## Browser coverage
 
-The five escape-time maps can use WebGPU, WebGL2 or CPU workers. Deep Newton and the three geometric fractals use the CPU.
+The five escape-time maps can use WebGPU, WebGL2 or CPU workers. Deep Newton uses the CPU. Fern, Sierpiński and Tree can use WebGPU during motion and settle on the CPU.
 
 On Linux, Chromium, Firefox and Playwright’s WebKit build passed desktop and touch checks. The iPhone 13 profile uses a 3× pixel ratio. Firefox emulates the viewport and touch input without mobile layout emulation. Firefox and WebKit used WebGL2, with separate checks for WASM and JavaScript fallback. Pinch and tab visibility changes were simulated. Real iPhones, Safari and Android devices remain untested.
 
@@ -36,6 +36,8 @@ npx playwright install chromium firefox webkit
 npm test
 npm run test:smoke
 npm run bench
+node bench/bench-interaction.cjs --ids fern,sierpinski,tree --mode gpu
+node test/check-geometry-motion.cjs --mode gpu
 ```
 
 Benchmarks write to `bench/local/`. Set `CHROME` to a Chromium executable to try the hardware GPU path on Linux. The browser tests report unavailable GPU APIs as skipped. Run `./kernels/build.sh` with Clang and wasm-ld to rebuild the included WASM, or `node test/make-truth.cjs` to regenerate the reference data.

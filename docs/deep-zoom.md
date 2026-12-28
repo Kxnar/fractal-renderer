@@ -50,9 +50,17 @@ Enlarging a small CPU preview increases the spacing between its samples. The vie
 
 WebGPU computes escape counts into an RG32Float texture and shades them in a second pass. WebGL2 uses fragment shaders. Motion can reduce source resolution. Once input stops, the viewer finishes the survey and draws in bands. A failed WebGL allocation is tested by injecting an invalid texture size and checking that a CPU frame appears.
 
-The CPU can distribute interleaved strips to up to eight WASM SIMD workers via transferable buffers. It also runs with a single worker or plain JavaScript. Opening from disk skips the WASM fetch. Tree runs in JavaScript, and deep Fern and Sierpiński share JavaScript traversal across CPU modes.
+The CPU can distribute interleaved strips to up to eight WASM SIMD workers via transferable buffers. It also runs with a single worker or plain JavaScript. Opening from disk skips the WASM fetch. Settled tree frames run in JavaScript. Deep Fern and Sierpiński share JavaScript traversal across CPU modes.
 
 Newton solves z³ = 1 separately. The shallow GPU shader requires both a zoom of at most 512× and enough float32 spacing. Other views go to the CPU. A pole or an exhausted iteration budget leaves the pixel untinted. Tests compare CPU basin colours to direct 448-bit iteration and check the pole, a timeout and a known root on each available GPU API.
+
+## Moving through the fern, triangle and tree
+
+During a gesture, [WebGPU](../geometry-gpu.js) draws the geometry directly at the current camera. The CPU clips branches and finds visible copies in fixed point at depth. It sends the GPU transforms in pixel coordinates. Deep fern searches can resume from a saved traversal stack when every earlier rejection still holds for the new viewport. For deep trees the planner switches to doubles once the remaining branch length fits within 2³¹ pixels.
+
+The compute shader accumulates hits, then a fragment shader applies the palette, grain and background wave. The shallow fern and triangle use up to 2.1 million samples during motion. Each sample carries extra weight to compensate for the smaller count. Reusing seeds keeps the points stable while moving within a copy. A change of visible copies or sampling rate can change the grain.
+
+When WebGPU is busy or unavailable, the CPU can [draw antialiased clusters](../geometry-motion.js) for the fern and triangle or [reuse branch geometry](../tree-motion.js) for the tree. A small preview can follow the current camera directly. The viewer uses a worker on low-end devices, at extreme depths and when local frames repeatedly take too long. Motion previews trade some detail for speed. The ordinary CPU renderer still draws the final image after input stops.
 
 ## When the image appears
 
