@@ -59,8 +59,9 @@ jobs:
 
   smoke:
     name: Browser smoke (${{ matrix.browser }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # WebKit's system packages can take longer to install than the smoke test.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -74,3 +75,4 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps ${{ matrix.browser }}
       - run: npm run test:smoke -- ${{ matrix.browser }}
+        timeout-minutes: 5
