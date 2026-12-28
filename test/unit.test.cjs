@@ -750,6 +750,33 @@ test('view links round-trip shallow doubles and 448-bit deep coordinates bit-for
   }
 });
 
+test('GPU survey resamples when only the long side changes', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'engine-gpu.js'), 'utf8');
+  const fieldPlan = Function(source.split('window.KX')[0] + ';return fieldPlan')();
+  function createPlan() {
+    const plan = fieldPlan(2);
+    plan.anchor(BigInt(-.74365 * 2 ** 448), BigInt(.13183 * 2 ** 448));
+    return plan;
+  }
+  function survey(plan, w, h) {
+    const step = .005 / Math.min(w, h);
+    const radius = Math.hypot(w, h) * step / 2;
+    const prefix = plan.prefix(radius);
+    plan.ref.grow(prefix.n + 768);
+    plan.zero.grow(1000);
+    plan.skips(radius);
+    return plan.survey(prefix, w, h, step, 0, 0, Infinity);
+  }
+  for (const portrait of [false, true]) {
+    const dims = side => portrait ? [600, side] : [side, 600];
+    const reused = createPlan();
+    survey(reused, ...dims(801));
+    const expected = survey(createPlan(), ...dims(1700));
+    assert.deepEqual(survey(reused, ...dims(1700)), expected);
+    assert.deepEqual(survey(reused, ...dims(1700)), expected);
+  }
+});
+
 test('GPU fieldPlan bounds interior prefixes, resets survey/skips on reanchor, and matches opening surveys', () => {
   const gpuSrc = fs.readFileSync(path.join(ROOT, 'engine-gpu.js'), 'utf8');
   const fieldPlan = Function(gpuSrc.split('window.KX')[0] + ';return fieldPlan')();
