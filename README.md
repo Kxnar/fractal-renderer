@@ -2,7 +2,7 @@
 
 Explore nine fractals in your browser, from a branching fern to the Mandelbrot set.
 
-**[Open the live viewer](https://kxnar.github.io/fractal-renderer/)** · [Explore this view][minibrot] · [Dive from the whole set][dive]
+**[Open the live viewer](https://kxnar.github.io/fractal-renderer/)** · [Compare the renderers](https://kxnar.github.io/fractal-renderer/demo/) · [Explore this view][minibrot] · [Dive from the whole set][dive]
 
 [![A miniature Mandelbrot set surrounded by gold and violet filaments at 1.6 × 10⁹¹ magnification](docs/images/period-148.png)][minibrot]
 
@@ -23,6 +23,8 @@ Scroll or pinch to zoom and drag to pan. **Link** saves the exact view and **PNG
 Open `index.html` directly to use the GPU or JavaScript. No build or package install is needed.
 
 To load WebAssembly on demand, run `python3 -m http.server -b 127.0.0.1` in the project folder and open `http://127.0.0.1:8000/`.
+
+Open [the demo](http://127.0.0.1:8000/demo/) on the same server to compare the original JavaScript renderer with the JS preview, WebAssembly, WebGL2 and WebGPU.
 
 [How deep zoom works](docs/deep-zoom.md) · [Boundary tests](docs/sensitive-pixels.md) · [Performance and browser tests](docs/testing.md) · [Benchmark results](bench/results.md)
 

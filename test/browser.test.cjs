@@ -1236,3 +1236,42 @@ test('live dive pauses, reverses and yields the displayed camera to manual input
     await page.close();
   }
 });
+
+test('demo compares live workers, keeps the camera and labels unavailable backends', async () => {
+  const page = await browser.newPage({ viewport: { width: 360, height: 640 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }));
+    await page.goto(baseUrl + '/demo/index.html');
+    for (const repo of ['fractal-renderer', 'kxnar.github.io']) {
+      const link = page.locator('nav a[href="https://github.com/Kxnar/' + repo + '"]');
+      const box = await link.boundingBox();
+      assert.ok(box && box.y >= 0 && box.y + box.height <= 640 && box.x >= 0 && box.x + box.width <= 360);
+    }
+    await page.waitForSelector('#play:enabled');
+    assert.equal(await page.textContent('#stage'), 'WebAssembly');
+    await page.click('#play');
+    await page.waitForFunction(() => ['first', 'next'].every(id =>
+      parseInt(document.getElementById(id + '-count').textContent) > 0));
+    await page.click('#play');
+    const zoom = await page.inputValue('#position');
+    await page.click('[data-stage="preview"]');
+    await page.waitForSelector('#play:enabled');
+    assert.equal(await page.inputValue('#position'), zoom);
+    await page.waitForFunction(() => document.getElementById('next').getContext('2d')
+      .getImageData(240, 150, 1, 1).data[3] === 255);
+    await page.click('[data-stage="webgpu"]');
+    await page.waitForSelector('[data-stage="webgpu"]:disabled');
+    assert.match(await page.textContent('#status'), /WebGPU is unavailable/);
+    assert.equal(await page.textContent('#stage'), 'JS preview');
+    await page.route('**/6f0eab1.wasm', route => route.abort());
+    await page.click('[data-stage="wasm"]');
+    await page.waitForSelector('[data-stage="wasm"]:disabled');
+    await page.waitForSelector('#play:enabled');
+    assert.equal(await page.textContent('#stage'), 'JS preview');
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

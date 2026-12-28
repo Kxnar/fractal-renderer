@@ -1,0 +1,79 @@
+:root {
+  color-scheme: light;
+  --paper: #fff;
+  --ink: #171d26;
+  --muted: #495766;
+  --rule: #bcc6cf;
+  --accent: #064fa3;
+  --wash: #f2f4f6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #14181d;
+    --ink: #edf0f3;
+    --muted: #b3bdc8;
+    --rule: #46505c;
+    --accent: #81bcff;
+    --wash: #222932;
+  }
+}
+* { box-sizing: border-box }
+body {
+  width: min(93%, 1120px); margin: auto; background: var(--paper); color: var(--ink);
+  font: 15px/1.5 Arial, sans-serif; font-variant-numeric: tabular-nums;
+}
+header, nav, #stages, .controls { display: flex; align-items: center }
+header { justify-content: space-between; gap: 16px; padding: 18px 0 10px; border-bottom: 2px solid var(--ink) }
+header strong, h1, h2 { font-family: Georgia, 'Times New Roman', serif; line-height: 1.2 }
+header strong { font-size: 22px }
+nav { gap: 32px }
+nav span { display: block; color: var(--muted); font-size: 13px }
+header a { font-weight: bold }
+a, summary { color: var(--accent); text-decoration: underline; text-underline-offset: 2px }
+main { display: grid; grid-template-columns: 1fr auto; align-items: center }
+.intro { margin: 20px 0 }
+h1 { font-size: 31px; margin: 0 0 4px }
+h2 { font-size: 21px; margin: 0 0 3px; color: var(--ink) }
+p, figure { margin: 0 }
+p, figcaption, summary { color: var(--muted); font-size: 14px }
+#stages { gap: 6px }
+button {
+  color: var(--ink); background: var(--wash); font: 14px Arial, sans-serif;
+  padding: 5px 12px; min-height: 34px; border: 1px solid var(--rule); border-radius: 2px; cursor: pointer;
+}
+button:disabled { opacity: .48; cursor: default }
+button:enabled:hover { border-color: var(--accent) }
+button[aria-pressed=true], #play { background: var(--ink); color: var(--paper) }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+.viewer, #status, .notes { grid-column: 1 / -1 }
+.pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; border-top: 1px solid var(--rule) }
+figure { text-align: center; padding: 10px 0 14px }
+canvas { display: block; width: 100%; height: auto; margin-top: 9px }
+.controls { gap: 10px; border-block: 1px solid var(--rule); padding: 12px 0 }
+#play { min-width: 84px }
+input { flex: 1; min-width: 0; margin: 0; height: 30px; accent-color: var(--accent); cursor: pointer }
+output { min-width: 54px; text-align: right; font: 14px 'Courier New', monospace }
+#status:not(:empty), details, details p { margin-top: 8px }
+.notes { margin: 14px 0 32px; max-width: 88ch }
+.notes strong { color: var(--ink) }
+summary { color: var(--accent); cursor: pointer }
+@media (max-width: 760px) {
+  header { flex-wrap: wrap; gap: 9px; padding: 12px 0 8px; font-size: 13px }
+  header strong { font-size: 18px }
+  nav { order: 1; width: 100%; justify-content: space-between; gap: 8px; align-items: start }
+  nav span { font-size: 12px }
+  main { display: block }
+  .intro { margin: 14px 0 10px }
+  h1 { font-size: 26px }
+  h2 { font-size: clamp(15px,4vw,19px) }
+  p, figcaption, summary { font-size: 13px }
+  #stages { gap: 4px; margin-bottom: 10px }
+  button { font-size: 13px; padding: 6px 8px }
+  #stages button { flex: auto; font-size: clamp(11px,3.35vw,13px); padding-inline: 3px }
+  .pair { gap: 6px }
+  figure { padding: 8px 0 10px }
+  canvas { margin-top: 6px }
+  .controls { padding: 8px 0; gap: 6px }
+  #play { min-width: 66px }
+}
