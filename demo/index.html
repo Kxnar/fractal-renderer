@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#fafaf9">
+  <meta name="color-scheme" content="light dark">
   <title>Fractal Renderer</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="demo.css">
@@ -13,20 +13,18 @@
 </head>
 <body>
   <header>
-    <h1><canvas id="mark" width="144" height="120" aria-hidden="true"></canvas>Fractal Renderer</h1>
+    <strong>Fractal Renderer</strong>
     <nav aria-label="GitHub repositories">
-      <a href="https://github.com/Kxnar/fractal-renderer">Renderer on GitHub ↗<span>Engine, tests and benchmarks</span></a>
-      <a href="https://github.com/Kxnar/kxnar.github.io">Portfolio on GitHub ↗<span>Original site and early versions</span></a>
+      <div><a href="https://github.com/Kxnar/fractal-renderer">Renderer on GitHub</a><span>Engine, tests and benchmarks</span></div>
+      <div><a href="https://github.com/Kxnar/kxnar.github.io">Portfolio on GitHub</a><span>Original site and early versions</span></div>
     </nav>
+    <a href="../#dive=period-148">Full viewer</a>
   </header>
   <main>
-    <section class="intro">
-      <div>
-        <h2>Seahorse Valley</h2>
-        <p>Press play to run both versions through the same Mandelbrot zoom.</p>
-      </div>
-      <a href="../#dive=period-148">Full viewer ↗</a>
-    </section>
+    <div class="intro">
+      <h1>Mandelbrot zoom</h1>
+      <p>Seahorse Valley · 480 × 300 paused</p>
+    </div>
     <div id="stages" role="group" aria-label="Compare the original with">
       <button data-stage="preview">JS preview</button>
       <button data-stage="wasm">WebAssembly</button>
@@ -36,11 +34,11 @@
     <section class="viewer" aria-label="Live comparison">
       <div class="pair">
         <figure>
-          <figcaption>Original JS <span id="first-count">Loading…</span></figcaption>
+          <figcaption><h2>Original JS</h2> <span id="first-count">Loading…</span></figcaption>
           <canvas width="480" height="300" id="first" aria-label="Original Mandelbrot render"></canvas>
         </figure>
         <figure>
-          <figcaption><strong id="stage"></strong> <span id="next-count">Loading…</span></figcaption>
+          <figcaption><h2 id="stage"></h2> <span id="next-count">Loading…</span></figcaption>
           <canvas width="480" height="300" id="next" aria-label="Selected Mandelbrot render"></canvas>
         </figure>
       </div>
@@ -52,20 +50,13 @@
     </section>
     <p id="status" role="status"></p>
     <section class="notes">
-      <div>
-        <h3 id="title"></h3>
-        <p id="explanation"></p>
-        <a id="source">View commit ↗</a>
-      </div>
-      <div>
-        <h3>Frame count</h3>
-        <p>The counter goes up each time the canvas gets a new image during playback. If a frame takes too long, the renderer skips ahead to the current zoom.</p>
-        <details><summary>Test conditions</summary>
-          <p>The <a href="https://github.com/Kxnar/kxnar.github.io/commit/a99ea94">original JavaScript</a> computes every pixel. The CPU versions run their historical code in workers. Both GPU options use the current engine, which adjusts resolution during motion. All versions draw at 480 × 300 when paused.</p>
-          <p>Both versions run at once on your device. They share resources and can draw different levels of detail.</p>
-          <p>This test excludes changes to the original viewer, including <a href="https://github.com/Kxnar/kxnar.github.io/commit/6a205f9">wider previews</a>, <a href="https://github.com/Kxnar/kxnar.github.io/commit/0ecc6d6">stale frame detection</a> and <a href="https://github.com/Kxnar/kxnar.github.io/commit/3cf6ba0">smoother panning</a>.</p>
-        </details>
-      </div>
+      <p><strong id="title"></strong>. <span id="explanation"></span> <a id="source">View commit</a></p>
+      <details>
+        <summary>Test conditions</summary>
+        <p>Both versions share the same device and follow the same eight-second zoom. Each draws the latest position when ready. Frame counts exclude paused renders.</p>
+        <p>The <a href="https://github.com/Kxnar/kxnar.github.io/commit/a99ea94">original JavaScript</a>, JS preview and WebAssembly use historical code. WebGL2 and WebGPU use the current engine and adjust resolution during motion.</p>
+        <p>The demo controls the camera. Changes to the original viewer’s <a href="https://github.com/Kxnar/kxnar.github.io/commit/6a205f9">preview coverage</a>, <a href="https://github.com/Kxnar/kxnar.github.io/commit/0ecc6d6">stale frame handling</a> and <a href="https://github.com/Kxnar/kxnar.github.io/commit/3cf6ba0">panning</a> are outside this test.</p>
+      </details>
     </section>
   </main>
 </body>

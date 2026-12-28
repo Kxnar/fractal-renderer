@@ -1,23 +1,6 @@
 'use strict';
 
 const $ = selector => document.querySelector(selector);
-// Draw the Mandelbrot silhouette once at the mark's backing resolution.
-function drawMark(canvas) {
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#17181a';
-  for (let row = 0; row < canvas.height; row++) {
-    for (let col = 0; col < canvas.width; col++) {
-      const cx = col / 52 - 2.05, cy = (row - 60) / 52;
-      let x = 0, y = 0;
-      for (let i = 0; i < 60 && x*x + y*y < 4; i++) {
-        [x, y] = [x*x - y*y + cx, 2*x*y + cy];
-      }
-      if (x*x + y*y < 4) ctx.fillRect(col, row, 1, 1);
-    }
-  }
-}
-drawMark($('#mark'));
-
 const stages = {
   preview: {
     title: 'JavaScript preview',
@@ -181,7 +164,6 @@ function tick(now) {
 
 function pause() {
   playing = false;
-  play.classList.remove('playing');
   cancelAnimationFrame(pendingFrame);
   play.textContent = position === 1 ? 'Replay' : 'Play';
   refresh();
@@ -227,7 +209,6 @@ play.onclick = () => {
   if (position === 1) position = 0;
   if (!position) resetCounts();
   playing = true;
-  play.classList.add('playing');
   play.textContent = 'Pause';
   lastTick = performance.now();
   pendingFrame = requestAnimationFrame(tick);
