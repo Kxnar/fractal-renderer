@@ -814,10 +814,18 @@ static __attribute__((noinline)) void eval_deep_8_m0(
 
 // ---------- Deep Folded Perturbation (kind = 3 Burning Ship, kind = 4 Tricorn) ----------
 
+// |p+d| - |p| = max(t, -2|p|-t), with t = sign(p)*d. This
+// avoids subtracting nearly equal numbers and branching on the fold.
+static inline v128_t ship_fold_pair(v128_t d, double p) {
+  v128_t t = wasm_v128_xor(d, wasm_f64x2_splat(__builtin_copysign(0.0, p)));
+  return wasm_f64x2_pmax(t, wasm_f64x2_sub(wasm_f64x2_splat(-2*k_fabs(p)), t));
+}
+
 static inline __attribute__((always_inline)) double deep_folded_scalar_finish_t(
   int is_tricorn, double x, double y, double dx, double dy,
   int m, int n, int end, const double* ref, int ref_last
 ) {
+  int can_switch = !is_tricorn && ship.step;
   double u = ref[m << 1], v = ref[(m << 1) + 1];
   double ox = 0.0, oy = 0.0, ou = 1e300, ov = 1e300;
   int per = 16, step = 0;
@@ -839,6 +847,11 @@ static inline __attribute__((always_inline)) double deep_folded_scalar_finish_t(
     if (r >= 256.0) return k_smooth(n, r);
     if (r < x * x + y * y || m == ref_last) {
       cancelled |= r < 1e-20 * (x*x + y*y);
+      if (can_switch && ship_trial(x*x+y*y, n)) {
+        double count = ship_direct(a, b, dx, dy, n+1, end);
+        if (count != -3) return count;
+        can_switch = 0;
+      }
       x = a; y = b; m = 0;
       u = ref[0]; v = ref[1];
     }
@@ -1019,7 +1032,6 @@ static inline __attribute__((always_inline)) void eval_deep_folded_4_from_t(
   int m, int end, const double* ref, int ref_last, double counts[4]
 ) {
   const v128_t v256 = wasm_f64x2_splat(256.0);
-  const v128_t vzero = wasm_f64x2_const(0.0, 0.0);
   const v128_t vtwo = wasm_f64x2_splat(2.0);
   const v128_t vdy = wasm_f64x2_splat(dy);
   const v128_t vtol = wasm_f64x2_splat(1e-10);
@@ -1043,18 +1055,8 @@ static inline __attribute__((always_inline)) void eval_deep_folded_4_from_t(
       yB = wasm_f64x2_sub(vdy, dB);
     } else {
       double p = 2.0 * su * sv;
-      if (p == 0.0) {
-        yA = wasm_f64x2_add(wasm_f64x2_abs(dA), vdy);
-        yB = wasm_f64x2_add(wasm_f64x2_abs(dB), vdy);
-      } else if (p > 0.0) {
-        v128_t vp = wasm_f64x2_splat(p), neg2p = wasm_f64x2_splat(-2.0 * p);
-        yA = wasm_f64x2_add(wasm_v128_bitselect(dA, wasm_f64x2_sub(neg2p, dA), wasm_f64x2_ge(wasm_f64x2_add(vp, dA), vzero)), vdy);
-        yB = wasm_f64x2_add(wasm_v128_bitselect(dB, wasm_f64x2_sub(neg2p, dB), wasm_f64x2_ge(wasm_f64x2_add(vp, dB), vzero)), vdy);
-      } else {
-        v128_t vp = wasm_f64x2_splat(p), pos2p = wasm_f64x2_splat(2.0 * p);
-        yA = wasm_f64x2_add(wasm_v128_bitselect(wasm_f64x2_neg(dA), wasm_f64x2_add(pos2p, dA), wasm_f64x2_le(wasm_f64x2_add(vp, dA), vzero)), vdy);
-        yB = wasm_f64x2_add(wasm_v128_bitselect(wasm_f64x2_neg(dB), wasm_f64x2_add(pos2p, dB), wasm_f64x2_le(wasm_f64x2_add(vp, dB), vzero)), vdy);
-      }
+      yA = wasm_f64x2_add(ship_fold_pair(dA, p), vdy);
+      yB = wasm_f64x2_add(ship_fold_pair(dB, p), vdy);
     }
     xA = nxA; xB = nxB;
 
@@ -1085,7 +1087,7 @@ static inline __attribute__((always_inline)) void eval_deep_folded_4_from_t(
       int emA = wasm_i64x2_bitmask(wasm_f64x2_ge(rA, v256)), emB = wasm_i64x2_bitmask(wasm_f64x2_ge(rB, v256));
       int rmA = wasm_i64x2_bitmask(wasm_f64x2_lt(rA, dzA)),  rmB = wasm_i64x2_bitmask(wasm_f64x2_lt(rB, dzB));
       watch_rebase(rA, dzA); watch_rebase(rB, dzB);
-      if ((emA | emB) == 0 && (m == ref_last || (rmA == 3 && rmB == 3))) {
+      if ((is_tricorn || !ship.step) && (emA | emB) == 0 && (m == ref_last || (rmA == 3 && rmB == 3))) {
         xA = aA; yA = bA; xB = aB; yB = bB;
         m = 0; su = ref[0]; sv = ref[1];
         continue;
@@ -1108,7 +1110,16 @@ static inline __attribute__((always_inline)) void eval_deep_folded_4_from_t(
           counts[i] = k_smooth(n, lr[i]);
         } else {
           if ((rm & (1 << i)) || lm[i] == ref_last) {
+            if (!is_tricorn && ship.step && ship_trial(lx[i]*lx[i] + ly[i]*ly[i], n)) {
+              counts[i] = ship_direct(la[i], lb[i], dxs[i], dy, n+1, end);
+              if (counts[i] != -3) continue;
+            }
             lx[i] = la[i]; ly[i] = lb[i]; lm[i] = 0;
+          }
+          // Divergent lanes reach the amplification test independently.
+          if (!is_tricorn && ship.step) {
+            counts[i] = deep_folded_scalar_ship(lx[i], ly[i], dxs[i], dy, lm[i], n+1, end, ref, ref_last);
+            continue;
           }
           act[na++] = i;
         }
@@ -1230,7 +1241,6 @@ static inline __attribute__((always_inline)) void eval_deep_folded_8_t(
   folded_pair(row, wasm_v128_load(dxs+6), &xD, &yD);
 
   const v128_t vtwo = wasm_f64x2_splat(2.0);
-  const v128_t vzero = wasm_f64x2_const(0.0, 0.0);
 
   for (int m = start; m < safe_end; m++) {
     double su = ref[m << 1], sv = ref[(m << 1) + 1];
@@ -1243,14 +1253,8 @@ static inline __attribute__((always_inline)) void eval_deep_folded_8_t(
       v128_t d = wasm_f64x2_mul(vtwo, wasm_f64x2_add(wasm_f64x2_add(wasm_f64x2_mul(vu, Y), wasm_f64x2_mul(vv, X)), wasm_f64x2_mul(X, Y))); \
       if (is_tricorn) { \
         Y = wasm_f64x2_sub(vdy, d); \
-      } else if (p == 0.0) { \
-        Y = wasm_f64x2_add(wasm_f64x2_abs(d), vdy); \
-      } else if (p > 0.0) { \
-        v128_t vp = wasm_f64x2_splat(p), neg2p = wasm_f64x2_splat(-2.0 * p); \
-        Y = wasm_f64x2_add(wasm_v128_bitselect(d, wasm_f64x2_sub(neg2p, d), wasm_f64x2_ge(wasm_f64x2_add(vp, d), vzero)), vdy); \
       } else { \
-        v128_t vp = wasm_f64x2_splat(p), pos2p = wasm_f64x2_splat(2.0 * p); \
-        Y = wasm_f64x2_add(wasm_v128_bitselect(wasm_f64x2_neg(d), wasm_f64x2_add(pos2p, d), wasm_f64x2_le(wasm_f64x2_add(vp, d), vzero)), vdy); \
+        Y = wasm_f64x2_add(ship_fold_pair(d, p), vdy); \
       } \
       X = nx; \
     } while (0)
@@ -1345,7 +1349,7 @@ static void deep_setup_folded(
     double linear = k_hypot4(gxx, gxy, gyx, gyy) * radius;
     // Bound setup work even if the reference stays near a neutral cycle.
     int stop = gSafeEnd-gStart > 2048 ? gStart+2048 : gSafeEnd;
-    int next = extend_bivariate(&s->folded, kind, ref, gStart, stop, radius, linear, gErr);
+    int next = extend_bivariate(&s->folded, kind, ref, gStart, stop, radius, linear, gErr, 1e-16);
     if (next-gStart >= 8) {
       s->fold_scale = 1/radius;
       gStart = next;
@@ -1523,7 +1527,7 @@ static void build_returns(ReturnMap* map, int kind, const double* ref, int last,
     double bound = 32*radius;
     map->series = (Bivariate){0};
     map->series.p[1][0].x = map->series.p[0][1].x = 1;
-    if (extend_bivariate(&map->series, kind, ref, 1, period, radius, bound+radius, 0) == period)
+    if (extend_bivariate(&map->series, kind, ref, 1, period, radius, bound+radius, 0, 1e-16) == period)
       map->bound2 = bound*bound;
     return;
   }
@@ -1640,6 +1644,9 @@ static void prepare_view(int kind, const double* ref, int last, int end, double 
   build_returns(&returns, kind, ref, last, radius);
   if (kind >= 3) deep_setup_folded(kind, radius, end, ref, last, &setup);
   else deep_setup_complex(kind == 0, radius, end, ref, last, &setup);
+  ship.step = 0;
+  if (kind == 3 && retry_orbit && !returns.count && setup.fold_scale)
+    ship_prepare(ref, setup.safe_end, radius);
   reuse_setup = 1;
 }
 

@@ -14,7 +14,7 @@ static inline Complex mul_add(Complex a, Complex b, Complex c) {
 // Track truncation separately. Neither estimate bounds roundoff in a
 // chaotic orbit. Stop before an intermediate escape or a possible fold.
 static int extend_bivariate(Bivariate* s, int kind, const double* ref, int start, int stop,
-                            double radius, double linear, double error) {
+                            double radius, double linear, double error, double tolerance) {
   double mag[ORDER+1] = {0,linear};
   for (; start < stop; start++) {
     double x = ref[2*start], y = ref[2*start+1], z = k_hypot2(x,y);
@@ -33,7 +33,7 @@ static int extend_bivariate(Bivariate* s, int kind, const double* ref, int start
       mag[d] = value;
     }
     mag[1] += radius;
-    if (!(error <= 1e-16 * mag[1])) break;
+    if (!(error <= tolerance * mag[1])) break;
     // At a return we immediately square z again. Bound the last step too.
     if (!kind && start+1 == stop && (2*z+delta)*delta + radius >= 1) break;
 

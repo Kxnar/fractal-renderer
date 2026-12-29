@@ -152,6 +152,21 @@ static inline void signed_u960_shr448(int neg, const uint32_t mag[30], uint32_t 
 // any prefix or return map derived from its previous contents.
 static int reuse_setup;
 
+// Preserve the rounding residual for the start of the worker's Ship
+// reference. A full-precision retry writes to scratch and must leave
+// this cache alone. Periodic fills may stop early, hence ship_low_end.
+enum { SHIP_CACHE = 2048 };
+static double ship_low[2*(SHIP_CACHE+1)];
+static int ship_low_end;
+static double* retry_orbit;
+static void add_displacement(uint32_t* p, double delta);
+static double residual(const uint32_t* p, double hi) {
+  uint32_t t[16];
+  for (int i = 0; i < 16; i++) t[i] = p[i];
+  add_displacement(t, -hi);
+  return fp512_to_double(t);
+}
+
 // Resumable exact 448-bit fixed-point reference orbit into interleaved `out[2*(end+1)]`.
 // State `st[100]`: x[0..15], y[16..31], cr[32..47], ci[48..63], ox[64..79], oy[80..95],
 // power[96], lam[97], period[98], escape index + 1[99].
@@ -159,7 +174,10 @@ static int reuse_setup;
 EXPORT int compute_deep_orbit_resumable(
   int kind, uint32_t* st, int start_n, int end, double* out
 ) {
-  if (!start_n) reuse_setup = 0;
+  if (!start_n) {
+    reuse_setup = 0;
+    if (out != retry_orbit) ship_low_end = 0;
+  }
   if (start_n > 0) {
     if (st[99]) return (int)st[99] - 1;
     int per = (int)st[98];
@@ -257,6 +275,11 @@ EXPORT int compute_deep_orbit_resumable(
     int nn = n + 1;
     double u = fp512_to_double(x);
     double v = fp512_to_double(y);
+    if (kind == 3 && nn <= SHIP_CACHE && out != retry_orbit) {
+      ship_low[2*nn] = residual(x, u);
+      ship_low[2*nn+1] = residual(y, v);
+      ship_low_end = nn;
+    }
     out[nn << 1] = u;
     out[(nn << 1) + 1] = v;
     if (u * u + v * v >= 256.0) {
@@ -313,7 +336,6 @@ EXPORT int compute_deep_orbit(
 // A rebase to a rounded near-zero sum cannot recover cancelled bits.
 // Retry the original pixel from its fixed-point coordinates, before shading.
 static uint32_t retry_origin[64];
-static double* retry_orbit;
 static double centre_x, centre_y;
 static int cancelled;
 

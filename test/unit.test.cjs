@@ -562,6 +562,27 @@ test('WASM preserves sensitive escapes through deep prefixes, folds and repeated
   }
 });
 
+test('Burning Ship replays sensitive escapes across reanchors, limits and SIMD lanes', () => {
+  // The old double tails missed all four, including 230.23 instead of 181.64.
+  const run = loadEngine(true).renderField;
+  for (const [scene, sample] of [[57, 15], [58, 95], [59, 30], [60, 72], [57, 15]]) {
+    const s = truth[scene], [x, y] = s.points[sample], expected = s.counts[sample];
+    const job = { id: s.id, zoom: s.zoom, span: s.span, w: 512, h: 512, cx: +s.x, cy: +s.y,
+      fx: parseDecimal448(s.x), fy: parseDecimal448(s.y) };
+    assert.equal(s.converged[sample], '1');
+    const survey = run({ ...job, probeOnly: true });
+    for (const limit of [survey, Math.floor(expected), Math.ceil(expected), 20000, survey]) {
+      const scalar = run({ ...job, limit, points: [[x, y]] })[0];
+      if (limit < expected) assert.equal(scalar, -1);
+      else assert.ok(Math.abs(scalar - expected) < .05, `${scene}/${sample} at ${limit} got ${scalar}`);
+      const points = Array.from({ length: 64 }, (_, i) => [i % 9 === 0 ? x : s.points[i][0], y]);
+      const simd = run({ ...job, limit, points });
+      for (let i = 0; i < 8; i++) assert.equal(simd[i*9], scalar);
+      assert.ok(run._w, 'WASM fell back to JS');
+    }
+  }
+});
+
 test('a partial Mandelbrot return respects the iteration limit and cached setup', () => {
   const view = codec.locationToView(codec.DEEP_LOCATIONS.find(l => l.name === 'Period-60 minibrot'));
   const job = { ...view, w: 175, h: 99, points: [[0, 0], [.35, -.3], [-.4, .1]] };
