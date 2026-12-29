@@ -1,0 +1,10 @@
+scene,limit,over2,excluded,before,after,fixed,lost,rgbErrorBefore,rgbErrorAfter
+Seahorse Valley spiral,2048,7,0,1,1,1,1,141,221
+Period-60 minibrot,11586,43,0,8,19,19,8,803,612
+Seahorse deep cascade,1449,16,0,1,12,12,1,329,96
+Seahorse extreme depth,2048,30,0,0,22,22,0,807,251
+Period-148 minibrot,11586,0,0,0,0,0,0,0,0
+Dendrite repelling point,1449,56,0,4,39,38,3,1026,423
+Julia spiral core,1024,25,0,2,23,22,1,284,74
+Burning Ship bow,725,299,0,161,157,98,102,1034,1011
+Tricorn coastline,8192,0,0,0,0,0,0,0,0

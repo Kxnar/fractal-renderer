@@ -1378,3 +1378,40 @@ test('demo keeps both sides on the chosen fractal and offers only applicable sta
     await page.close();
   }
 });
+
+test('deep presets settle through WASM strips with the GPU unavailable', async () => {
+  const page = await browser.newPage({ viewport: { width: 480, height: 288 }, reducedMotion: 'reduce' });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  try {
+    await page.route('**/engine-gpu.js', r => r.fulfill({ contentType: 'text/javascript', body: '' }));
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'hardwareConcurrency', { value: 6 });
+      Object.defineProperty(navigator, 'deviceMemory', { value: 8 });
+    });
+    await page.goto(baseUrl + '/');
+    await page.waitForFunction(() => window.FractalViewer?.getState().wasmReady && FractalViewer.settled());
+    for (const [name, id, zoom] of [
+      ['Tricorn coastline', 'tricorn', 1e90],
+      ['Period-60 minibrot', 'mandelbrot', 1.4e7],
+      ['Burning Ship bow', 'burning-ship', 1e8],
+    ]) {
+      await page.click('#btn-locations');
+      await page.locator('.loc-btn').filter({ hasText: name }).click();
+      await page.waitForFunction(z => FractalViewer.settled() && FractalViewer.getState().view.zoom === z, zoom);
+      const state = await page.evaluate(() => {
+        const { backend, view, renderSize } = FractalViewer.getState();
+        const field = document.querySelector('#field');
+        const pixels = field.getContext('2d').getImageData(0, 0, field.width, field.height).data;
+        return { backend, id: view.id, renderSize, colours: new Set(new Uint32Array(pixels.buffer)).size };
+      });
+      assert.equal(state.id, id);
+      assert.equal(state.backend, 'WASM (3 workers)');
+      assert.deepEqual(state.renderSize, [480, 288]);
+      assert.ok(state.colours > 100, name + ' lacks detail');
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});

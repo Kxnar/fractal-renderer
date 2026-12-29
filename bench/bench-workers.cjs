@@ -38,7 +38,7 @@ function injectBenchHarness(viewerSrc) {
             const orig = worker.onmessage;
             worker.onmessage = ({ data }) => {
               worker.onmessage = orig;
-              resolve({ pixels: data.result, ms: performance.now() - t0 });
+              resolve({ pixels: data.result, ms: performance.now() - t0, limit: data.limit });
             };
             worker.postMessage(job);
             return;
@@ -192,4 +192,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runWorkersBench };
+module.exports = { runWorkersBench, injectBenchHarness };
