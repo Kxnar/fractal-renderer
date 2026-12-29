@@ -10,7 +10,7 @@ Explore nine fractals in your browser, from a branching fern to the Mandelbrot s
 
 - Zoom up to [10¹⁰⁰×](docs/deep-zoom.md#where-the-digits-go) with a high-precision centre.
 - The viewer uses [WebGPU](docs/deep-zoom.md#which-code-draws-a-frame) and falls back to WebGL2, WebAssembly or JavaScript.
-- The [WASM renderer](docs/wasm-deep.md) matched **11,674 of 11,776** high-precision samples above 100,000×. Try **Locations → Tricorn coastline**.
+- The [WASM renderer](docs/wasm-ship.md) matched **11,735 of 11,776** high-precision samples above 100,000×. Try **Locations → Burning Ship bow**.
 - After the view settled, WebGPU matched the reference at **16,160 of 16,894 converged points** in the [original accuracy test](docs/deep-zoom.md#what-the-accuracy-test-measures).
 
 Scroll or pinch to zoom and drag to pan. **Link** saves the exact view and **PNG** downloads the image. Use the arrow keys to switch fractals, Shift + arrows to pan and 0 to reset.

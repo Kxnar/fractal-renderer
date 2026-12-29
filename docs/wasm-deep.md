@@ -1,5 +1,7 @@
 # How much of an orbit can a pixel skip?
 
+> [The Burning Ship follow-up](wasm-ship.md) cut the remaining deep misses to 41. This page records the earlier comparison at 655ec62.
+
 WASM missed **102 of 11,776** deep escape counts, down from **240**.
 The same change fixed 26 of 48 misses on a new sample near boundaries.
 No match became a miss in either test. Most remaining errors on the
@@ -141,7 +143,7 @@ from the point tests. [Every preset](../bench/accuracy/deep-colours.csv)
 
 Use a clone containing [the baseline](https://github.com/Kxnar/fractal-renderer/commit/9a9856deec9cd4d6f9b61a749c25208db9687e25)
 and the [frozen WASM](https://github.com/Kxnar/fractal-renderer/commit/e99919cac4a44f01d26cbf7ac70895169d453438).
-The scripts read both binaries without switching branches. Use the committed
+Run the scripts from a checkout of 655ec62 to reproduce this earlier result. Use the committed
 binary for the recorded comparison. Rebuild with `./kernels/build.sh`
 to check the C implementation locally.
 
