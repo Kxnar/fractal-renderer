@@ -597,10 +597,14 @@ static __attribute__((noinline)) void eval_deep_4_from_m1(
   eval_deep_4_from_t(1, xA, yA, xB, yB, dxs, dy, m, end, ref, ref_last, zero, zlast, counts);
 }
 
-// 8-wide Mandelbrot (mandel=1) with stack-loaded dxs + two 4-wide finishers.
+// A loose prefix error can be magnified long after the prefix ends.
+// Leave room for the nonlinear terms before exhausting double precision.
+#define LINEAR_DELTA 1e-18
+#define LINEAR_ERROR 1e-17
+
 // Beyond the linear prefix the quadratic terms matter well before the
 // escape/rebase tests can fire. Expand in t = (dx + i dy) / radius, |t| <= 1.
-enum { DEGREE = 6 };
+enum { DEGREE = 8 };
 typedef struct {
   double re[DEGREE], im[DEGREE], scale;
 } Series;
@@ -624,7 +628,7 @@ static int extend_series(Series* s, int start, int safe, const double* ref,
     double next_error = (2*(k_sqrt(u*u+v*v) + total) + error)*error + tail;
     double nr = 2*(u*re[0]-v*im[0]) + (mandel ? radius : 0);
     double ni = 2*(v*re[0]+u*im[0]);
-    if (!(next_error <= 1e-8 * k_sqrt(nr*nr+ni*ni))) break;
+    if (!(next_error <= 1e-15 * k_sqrt(nr*nr+ni*ni))) break;
     for (int i = DEGREE-1; i > 0; i--) {
       double x = 2*(u*re[i]-v*im[i]), y = 2*(u*im[i]+v*re[i]);
       for (int j = 0; j < i; j++) {
@@ -1202,14 +1206,14 @@ static inline __attribute__((always_inline)) void eval_deep_folded_8_t(
   int is_tricorn,
   const double dxs[8], double dy,
   int start, int safe_end, int end,
-  double x0_base, double xx, double y0_base, double yx,
+  const FoldRow* row,
   const double* ref, int ref_last, double counts[8]
 ) {
   if (__builtin_expect(ref_last == 1, 0)) {
     for (int i = 0; i < 8; i++) {
       double dx = dxs[i];
-      double x = x0_base + xx * dx, y = y0_base + yx * dx;
-      double u = ref[2] + x, v = ref[3] + y, r = u * u + v * v;
+      Complex p = folded_point(row, dx);
+      double u = ref[2] + p.x, v = ref[3] + p.y, r = u * u + v * v;
       if (r >= 256.0) counts[i] = k_smooth(1, r);
       else counts[i] = is_tricorn
         ? deep_folded_scalar_tricorn(u, v, dx, dy, 0, start + 1, end, ref, ref_last)
@@ -1219,16 +1223,11 @@ static inline __attribute__((always_inline)) void eval_deep_folded_8_t(
   }
 
   v128_t vdy = wasm_f64x2_splat(dy);
-  v128_t vx0 = wasm_f64x2_splat(x0_base), vxx = wasm_f64x2_splat(xx);
-  v128_t vy0 = wasm_f64x2_splat(y0_base), vyx = wasm_f64x2_splat(yx);
-  v128_t dx0 = wasm_v128_load(dxs + 0);
-  v128_t xA = wasm_f64x2_add(vx0, wasm_f64x2_mul(vxx, dx0)), yA = wasm_f64x2_add(vy0, wasm_f64x2_mul(vyx, dx0));
-  v128_t dx2 = wasm_v128_load(dxs + 2);
-  v128_t xB = wasm_f64x2_add(vx0, wasm_f64x2_mul(vxx, dx2)), yB = wasm_f64x2_add(vy0, wasm_f64x2_mul(vyx, dx2));
-  v128_t dx4 = wasm_v128_load(dxs + 4);
-  v128_t xC = wasm_f64x2_add(vx0, wasm_f64x2_mul(vxx, dx4)), yC = wasm_f64x2_add(vy0, wasm_f64x2_mul(vyx, dx4));
-  v128_t dx6 = wasm_v128_load(dxs + 6);
-  v128_t xD = wasm_f64x2_add(vx0, wasm_f64x2_mul(vxx, dx6)), yD = wasm_f64x2_add(vy0, wasm_f64x2_mul(vyx, dx6));
+  v128_t xA, yA, xB, yB, xC, yC, xD, yD;
+  folded_pair(row, wasm_v128_load(dxs),   &xA, &yA);
+  folded_pair(row, wasm_v128_load(dxs+2), &xB, &yB);
+  folded_pair(row, wasm_v128_load(dxs+4), &xC, &yC);
+  folded_pair(row, wasm_v128_load(dxs+6), &xD, &yD);
 
   const v128_t vtwo = wasm_f64x2_splat(2.0);
   const v128_t vzero = wasm_f64x2_const(0.0, 0.0);
@@ -1274,18 +1273,18 @@ static inline __attribute__((always_inline)) void eval_deep_folded_8_t(
 
 static __attribute__((noinline)) void eval_deep_folded_8_ship(
   const double dxs[8], double dy, int start, int safe_end, int end,
-  double x0_base, double xx, double y0_base, double yx,
+  const FoldRow* row,
   const double* ref, int ref_last, double counts[8]
 ) {
-  eval_deep_folded_8_t(0, dxs, dy, start, safe_end, end, x0_base, xx, y0_base, yx, ref, ref_last, counts);
+  eval_deep_folded_8_t(0, dxs, dy, start, safe_end, end, row, ref, ref_last, counts);
 }
 
 static __attribute__((noinline)) void eval_deep_folded_8_tricorn(
   const double dxs[8], double dy, int start, int safe_end, int end,
-  double x0_base, double xx, double y0_base, double yx,
+  const FoldRow* row,
   const double* ref, int ref_last, double counts[8]
 ) {
-  eval_deep_folded_8_t(1, dxs, dy, start, safe_end, end, x0_base, xx, y0_base, yx, ref, ref_last, counts);
+  eval_deep_folded_8_t(1, dxs, dy, start, safe_end, end, row, ref, ref_last, counts);
 }
 
 typedef struct {
@@ -1294,6 +1293,8 @@ typedef struct {
   int stopped_by_fold;
   double a, b;
   Series series;
+  Bivariate folded;
+  double fold_scale;
   double xx, xy, yx, yy, err;
 } DeepSetup;
 
@@ -1307,7 +1308,7 @@ static void deep_setup_folded(
     double u = ref[gStart << 1], v = ref[(gStart << 1) + 1];
     double z = k_hypot2(u, v);
     double delta = k_hypot4(gxx, gxy, gyx, gyy) * radius + gErr;
-    if (delta > z * 1e-11 || z + delta >= 16.0) break;
+    if (delta > z * LINEAR_DELTA || z + delta >= 16.0) break;
     double au = k_fabs(u), av = k_fabs(v);
     if (kind == 3 && delta >= (au < av ? au : av)) { stopped_by_fold = 1; break; }
     double sign = (kind == 4 || u * v < 0.0) ? -1.0 : 1.0;
@@ -1315,8 +1316,9 @@ static void deep_setup_folded(
     double b = 2.0 * (u * gxy - v * gyy);
     double c = 2.0 * sign * (v * gxx + u * gyx);
     double d = 2.0 * sign * (v * gxy + u * gyy) + 1.0;
-    gErr = 2.0 * z * gErr + delta * delta;
-    if (gErr > 1e-9 * k_hypot4(a, b, c, d) * radius) break;
+    double next_error = 2.0 * z * gErr + delta * delta;
+    if (next_error > LINEAR_ERROR * k_hypot4(a, b, c, d) * radius) break;
+    gErr = next_error;
     gxx = a; gxy = b; gyx = c; gyy = d;
     gStart++;
   }
@@ -1335,6 +1337,20 @@ static void deep_setup_folded(
       gSafeEnd++;
     }
   }
+  s->fold_scale = 0;
+  if (gSafeEnd-gStart >= 16 && radius > 0) {
+    s->folded = (Bivariate){0};
+    s->folded.p[1][0] = (Complex){gxx*radius, gyx*radius};
+    s->folded.p[0][1] = (Complex){gxy*radius, gyy*radius};
+    double linear = k_hypot4(gxx, gxy, gyx, gyy) * radius;
+    // Bound setup work even if the reference stays near a neutral cycle.
+    int stop = gSafeEnd-gStart > 2048 ? gStart+2048 : gSafeEnd;
+    int next = extend_bivariate(&s->folded, kind, ref, gStart, stop, radius, linear, gErr);
+    if (next-gStart >= 8) {
+      s->fold_scale = 1/radius;
+      gStart = next;
+    }
+  }
   s->start = gStart;
   s->safe_end = gSafeEnd;
   s->stopped_by_fold = stopped_by_fold;
@@ -1343,9 +1359,14 @@ static void deep_setup_folded(
 
 static void deep_row_refine_folded(
   const DeepSetup* gs, double dy, double dxMax, int end, const double* ref, int ref_last,
-  int* out_start, int* out_safe_end,
-  double* out_x0, double* out_xx, double* out_y0, double* out_yx
+  FoldRow* row, int* out_start, int* out_safe_end
 ) {
+  row->scale = gs->fold_scale;
+  if (row->scale) {
+    specialise(&gs->folded, (Complex){dy*row->scale,0}, row->a);
+    *out_start = gs->start; *out_safe_end = gs->safe_end;
+    return;
+  }
   int start = gs->start, safe_end = gs->safe_end;
   double x0_base = gs->xy * dy, xx = gs->xx, y0_base = gs->yy * dy, yx = gs->yx;
   if (gs->stopped_by_fold && ref_last > 1) {
@@ -1356,7 +1377,7 @@ static void deep_row_refine_folded(
       double rx = k_fabs(xx) * dxMax + err;
       double r_y = k_fabs(yx) * dxMax + err;
       double delta = k_hypot2(k_fabs(x0_base) + rx, k_fabs(y0_base) + r_y);
-      if (delta > z * 1e-11 || z + delta >= 16.0) break;
+      if (delta > z * LINEAR_DELTA || z + delta >= 16.0) break;
       double p = 2.0 * u * v;
       double u0 = u + x0_base, v0 = v + y0_base;
       int uPos = (u0 - rx > 0.0), uNeg = (u0 + rx < 0.0);
@@ -1385,7 +1406,7 @@ static void deep_row_refine_folded(
       double sc1 = k_hypot2(nxx, nyx) * dxMax;
       double sc2 = k_hypot2(nx0, ny0);
       double sc = sc1 > sc2 ? sc1 : sc2;
-      if (nerr > 1e-9 * sc) break;
+      if (nerr > LINEAR_ERROR * sc) break;
       x0_base = nx0; xx = nxx; y0_base = ny0; yx = nyx; err = nerr;
       start++;
     }
@@ -1405,7 +1426,8 @@ static void deep_row_refine_folded(
     }
   }
   *out_start = start; *out_safe_end = safe_end;
-  *out_x0 = x0_base; *out_xx = xx; *out_y0 = y0_base; *out_yx = yx;
+  row->a[0] = (Complex){x0_base,y0_base};
+  row->a[1] = (Complex){xx,yx};
 }
 
 static void deep_setup_complex(
@@ -1417,11 +1439,11 @@ static void deep_setup_complex(
     double u = ref[start << 1], v = ref[(start << 1) + 1];
     double z = k_hypot2(u, v);
     double delta = k_hypot2(a, b) * radius + error;
-    if (z + delta >= 16.0 || delta > z * 1e-11) break;
+    if (z + delta >= 16.0 || delta > z * LINEAR_DELTA) break;
     double next = 2.0 * (u * a - v * b) + (mandel ? 1.0 : 0.0);
     double imag = 2.0 * (u * b + v * a);
     double bound = 2.0 * z * error + delta * delta;
-    if (bound > 1e-9 * k_hypot2(next, imag) * radius) break;
+    if (bound > LINEAR_ERROR * k_hypot2(next, imag) * radius) break;
     a = next; b = imag; error = bound;
     start++;
   }
@@ -1456,6 +1478,8 @@ typedef struct {
   int steps;
 } LinearBlock;
 typedef struct {
+  Bivariate series;
+  double bound2;
   LinearBlock level[12];
   int count, period;
 } ReturnMap;
@@ -1480,7 +1504,8 @@ static LinearBlock join_blocks(LinearBlock left, LinearBlock right) {
 
 static void build_returns(ReturnMap* map, int kind, const double* ref, int last, double radius) {
   map->count = 0;
-  if (radius > 1e-11 || last < 16) return;
+  map->bound2 = 0;
+  if (radius > (kind == 0 ? 1e-6 : 1e-11) || last < 16) return;
   int parameter = kind == 0 || kind >= 3;
   int period = 1;
   // A short reference is safe here: at the return, squaring the reference
@@ -1491,6 +1516,17 @@ static void build_returns(ReturnMap* map, int kind, const double* ref, int last,
   }
   if (period < 16 || period >= last || period > 2048) return;
   map->period = period;
+  if (radius > 1e-11) {
+    // Wider views can leave the linear regime within one lap. Keep
+    // both complex variables unscaled to avoid rounding each return.
+    // The lower radius cutoff also bounds the unscaled coefficients.
+    double bound = 32*radius;
+    map->series = (Bivariate){0};
+    map->series.p[1][0].x = map->series.p[0][1].x = 1;
+    if (extend_bivariate(&map->series, kind, ref, 1, period, radius, bound+radius, 0) == period)
+      map->bound2 = bound*bound;
+    return;
+  }
   int start = parameter ? 1 : 0;
   LinearBlock stack[12];
   for (int m = start; m < period; m++) {
@@ -1517,11 +1553,39 @@ static void build_returns(ReturnMap* map, int kind, const double* ref, int last,
   }
 }
 
+// At a Mandelbrot nucleus a pixel repeatedly passes near zero. On each
+// lap the first difference is z² + dc. The reference need not return to
+// exactly zero, so restore Z[period] before the next nonlinear step.
+static double eval_return_series(const ReturnMap* map, double dx, double dy, int end,
+                                 const double* ref, int last) {
+  Complex a[ORDER+1], x = {0,0}, old = x;
+  specialise(&map->series, (Complex){dx,dy}, a);
+  int period = map->period, n = 0, power = 1, step = 0;
+  while (n+period <= end && x.x*x.x + x.y*x.y <= map->bound2) {
+    Complex z = a[ORDER];
+    for (int i = ORDER-1; i >= 0; i--) z = mul_add(z, x, a[i]);
+    double delta2 = z.x*z.x + z.y*z.y;
+    z.x += ref[2*period]; z.y += ref[2*period+1];
+    cancelled |= z.x*z.x + z.y*z.y < 1e-20 * delta2;
+    n += period;
+    x = mul_add(z, z, (Complex){0,0});
+    double tol = (k_fabs(x.x)+k_fabs(x.y))*1e-14;
+    if (k_fabs(x.x-old.x) <= tol && k_fabs(x.y-old.y) <= tol) return -1;
+    if (++step == power) {
+      old = x; step = 0;
+      if (power < 2048) power *= 2;
+    }
+  }
+  // The input disk or remaining iteration budget no longer fits a full lap.
+  return deep_scalar_m1(x.x+dx, x.y+dy, dx, dy, 1, n+2, end, ref, last, ref, last);
+}
+
 // Select per lane. A single escaping member of a SIMD group must not force
 // neighbours that remain close to the critical orbit to iterate one by one.
 static double eval_returns(const ReturnMap* map, int kind, double dx, double dy, int end,
                            const double* ref, int last, const double* zero, int zlast) {
   int parameter = kind == 0 || kind >= 3;
+  if (map->bound2) return eval_return_series(map, dx, dy, end, ref, last);
   int n = parameter;
   double x = dx, y = dy, ox = x, oy = y;
   int step = 0, power = 1;
@@ -1610,8 +1674,8 @@ static void render_deep_escape_impl(
       for (int ry = first; ry < rows + !bottom; ry++) {
         double dy = ((double)(y0 + ry) - full_hh) * unit;
         int start, safe_end;
-        double x0_base, xx, y0_base, yx;
-        deep_row_refine_folded(&setup, dy, dxMax, end, ref, ref_last, &start, &safe_end, &x0_base, &xx, &y0_base, &yx);
+        FoldRow row;
+        deep_row_refine_folded(&setup, dy, dxMax, end, ref, ref_last, &row, &start, &safe_end);
 
         double* dst_row = ring + ((ry + 3) % 3) * w;
         int x = 0;
@@ -1634,8 +1698,8 @@ static void render_deep_escape_impl(
             ((double)(x + 6) - hw) * unit, ((double)(x + 7) - hw) * unit
           };
           double counts[8];
-          if (kind == 4) eval_deep_folded_8_tricorn(dxs, dy, start, safe_end, end, x0_base, xx, y0_base, yx, ref, ref_last, counts);
-          else           eval_deep_folded_8_ship(dxs, dy, start, safe_end, end, x0_base, xx, y0_base, yx, ref, ref_last, counts);
+          if (kind == 4) eval_deep_folded_8_tricorn(dxs, dy, start, safe_end, end, &row, ref, ref_last, counts);
+          else           eval_deep_folded_8_ship(dxs, dy, start, safe_end, end, &row, ref, ref_last, counts);
           if (__builtin_expect(cancelled, 0) && retry_orbit) {
             for (int j = 0; j < 8; j++) counts[j] = retry_count(kind, dxs[j], dy, end);
             cancelled = 0;
@@ -1644,7 +1708,8 @@ static void render_deep_escape_impl(
         }
         for (; x < w; x++) {
           double dx = ((double)x - hw) * unit;
-          double lx = x0_base + xx * dx, ly = y0_base + yx * dx;
+          Complex z = folded_point(&row, dx);
+          double lx = z.x, ly = z.y;
           double cnt;
           if (ref_last == 1) {
             double u = ref[2] + lx, v = ref[3] + ly, r = u * u + v * v;
@@ -1699,7 +1764,7 @@ static void render_deep_escape_impl(
         for (; x < w; x++)
           dst_row[x] = clamp_limit_count(retry_count(kind, (x-hw)*unit, dy, end), dlim);
       }
-      if (returns.count) {
+      if (returns.count || returns.bound2) {
         for (; x < w; x++) {
           double dx = ((double)x - hw) * unit;
           double c = eval_returns(&returns, kind, dx, dy, end, ref, ref_last, zero, zlast);
@@ -1795,7 +1860,7 @@ EXPORT void eval_deep_escape_points(
 ) {
   prepare_view(kind, ref, ref_last, end, radius);
   cancelled = 0;
-  if (returns.count) {
+  if (returns.count || returns.bound2) {
     for (int i = 0; i < n_pts; i++) {
       double dx = pts[2*i], dy = pts[2*i+1];
       double c = eval_returns(&returns, kind, dx, dy, end, ref, ref_last, zero, zlast);
@@ -1811,19 +1876,20 @@ EXPORT void eval_deep_escape_points(
       int run = 1;
       while (i + run < n_pts && run < 8 && pts[((i + run) << 1) + 1] == dy) run++;
       int start, safe_end;
-      double x0_base, xx, y0_base, yx;
-      deep_row_refine_folded(&setup, dy, radius, end, ref, ref_last, &start, &safe_end, &x0_base, &xx, &y0_base, &yx);
+      FoldRow row;
+      deep_row_refine_folded(&setup, dy, radius, end, ref, ref_last, &row, &start, &safe_end);
       if (run == 8) {
         double dxs[8];
         for (int j = 0; j < 8; j++) dxs[j] = pts[(i + j) << 1];
         double counts[8];
-        if (kind == 4) eval_deep_folded_8_tricorn(dxs, dy, start, safe_end, end, x0_base, xx, y0_base, yx, ref, ref_last, counts);
-        else           eval_deep_folded_8_ship(dxs, dy, start, safe_end, end, x0_base, xx, y0_base, yx, ref, ref_last, counts);
+        if (kind == 4) eval_deep_folded_8_tricorn(dxs, dy, start, safe_end, end, &row, ref, ref_last, counts);
+        else           eval_deep_folded_8_ship(dxs, dy, start, safe_end, end, &row, ref, ref_last, counts);
         for (int j = 0; j < 8; j++) out_counts[i + j] = counts[j];
       } else {
         for (int j = 0; j < run; j++) {
           double dx = pts[(i + j) << 1];
-          double lx = x0_base + xx * dx, ly = y0_base + yx * dx;
+          Complex z = folded_point(&row, dx);
+          double lx = z.x, ly = z.y;
           if (ref_last == 1) {
             double u = ref[2] + lx, v = ref[3] + ly, r = u * u + v * v;
             out_counts[i + j] = (r >= 256.0) ? k_smooth(1, r)

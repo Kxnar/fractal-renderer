@@ -16,6 +16,7 @@ EXPORT uint32_t get_heap_base(void) {
 #include "math.h"
 #include "shading.h"
 #include "fp512.h"
+#include "bivariate.h"
 #include "perturbation.h"
 #include "shallow.h"
 #include "geometry.h"

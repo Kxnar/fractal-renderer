@@ -544,6 +544,39 @@ test('all 66 truth.json scenes pass on JS, scalar WASM, and 8-lane SIMD WASM (ex
   assert.deepEqual(failures, [], `truth.json stable failures:\n${failures.join('\n')}`);
 });
 
+test('WASM preserves sensitive escapes through deep prefixes, folds and repeated returns', () => {
+  // The old linear/series skips missed the first four. The last one
+  // catches rounding in the periodic map when normalising z² each lap.
+  for (const [scene, sample] of [[43, 11], [47, 17], [55, 33], [59, 64], [36, 139]]) {
+    const s = truth[scene], [x, y] = s.points[sample];
+    const job = {
+      id: s.id, zoom: s.zoom, span: s.span, w: 512, h: 512, cx: +s.x, cy: +s.y,
+      fx: parseDecimal448(s.x), fy: parseDecimal448(s.y), limit: 20000,
+    };
+    assert.equal(s.converged[sample], '1');
+    for (const width of [1, 8]) {
+      const points = Array.from({ length: width }, (_, i) => [i === width - 1 ? x : i / 8 - .5, y]);
+      const count = wasmEngine.renderField({ ...job, points })[width - 1];
+      assert.ok(Math.abs(count - s.counts[sample]) < 0.05, `${scene}/${sample} width ${width} got ${count}`);
+    }
+  }
+});
+
+test('a partial Mandelbrot return respects the iteration limit and cached setup', () => {
+  const view = codec.locationToView(codec.DEEP_LOCATIONS.find(l => l.name === 'Period-60 minibrot'));
+  const job = { ...view, w: 175, h: 99, points: [[0, 0], [.35, -.3], [-.4, .1]] };
+  const direct = jsEngine.deepEvaluator(0, view.fx, view.fy, 20000, view.span, true);
+  const expected = job.points.map(([x, y]) => direct(x * view.span, y * view.span));
+  assert.ok(expected[0] < 0 && expected[1] > 0 && expected[2] > 0);
+  for (const limit of [59, 60, 61, 119, 120, 121, Math.floor(expected[1]), Math.ceil(expected[1]), 20000, 121]) {
+    const counts = wasmEngine.renderField({ ...job, limit });
+    expected.forEach((count, i) => {
+      if (count < 0 || count > limit) assert.equal(counts[i], -1);
+      else assert.ok(Math.abs(counts[i] - count) < .05, `limit ${limit} sample ${i}`);
+    });
+  }
+});
+
 test('rendered band-limited shading matches shade-reference.cjs within 1/255 across all escape palettes', () => {
   const { memory, ex, workBase, ensure, palPtr, syncPal } = wasmEngine.renderField._w;
   assert.ok(ex.shade_counts_bl, 'shade_counts_bl export missing');
@@ -642,8 +675,13 @@ test('WASM shuffled strip rendering matches cold full rendering byte-for-byte', 
     ['tricorn', 2.94, '-2.0', '0.0'],
   ];
 
-  for (const [id, initial, sx, sy] of scenes) {
-    for (const zoom of [1024, 1e6, 1e100]) {
+  for (const loc of codec.DEEP_LOCATIONS) {
+    if (['Period-60 minibrot', 'Tricorn coastline', 'Burning Ship bow'].includes(loc.name))
+      scenes.push([loc.id, codec.FRACTAL_BY_ID[loc.id].span, loc.x, loc.y, [loc.zoom]]);
+  }
+
+  for (const [id, initial, sx, sy, zooms = [1024, 1e6, 1e100]] of scenes) {
+    for (const zoom of zooms) {
       const w = 231;
       const h = 151;
       const job = { id, w, h, zoom, cx: +sx, cy: +sy, span: initial / zoom, preview: false };
