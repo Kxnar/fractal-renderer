@@ -15,6 +15,11 @@ const truth = require('../test/truth.json');
 const viewer = process.argv.includes('--viewer');
 const [w, h] = viewer ? [640, 360] : [320, 180];
 const rounds = 9;
+const reverse = process.argv.includes('--reverse');
+function order(round) {
+  const first = (round & 1) ^ Number(reverse);
+  return [first, 1-first];
+}
 
 async function open(browser, url, kernel) {
   const page = await browser.newPage({ viewport: { width: w, height: h }, reducedMotion: 'reduce' });
@@ -34,7 +39,7 @@ async function open(browser, url, kernel) {
 async function measure(pages, job) {
   const samples = [[], []], limits = [], frames = [];
   for (let r = -2; r < rounds; r++) {
-    for (const k of [r & 1, 1 - (r & 1)]) {
+    for (const k of order(r)) {
       const { ms, limit } = await pages[k].evaluate(async job => {
         const { pixels, ms, limit } = await __workerBench.runFrame(job, true);
         window.lastFrame = pixels;
@@ -78,7 +83,7 @@ async function locations(pages) {
   }));
   let backend;
   for (let r = -1; r < rounds; r++) {
-    for (const row of rows) for (const k of [r & 1, 1 - (r & 1)]) {
+    for (const row of rows) for (const k of order(r)) {
       const result = await pages[k].evaluate(name => new Promise((resolve, reject) => {
         const button = [...document.querySelectorAll('.loc-btn')].find(b => b.querySelector('.loc-name').textContent === name);
         const start = performance.now();
@@ -127,12 +132,12 @@ async function main() {
   const server = await startStaticServer();
   try {
     const pages = [];
-    for (const kernel of kernels) pages.push(await open(browser, 'http://127.0.0.1:' + server.address().port, kernel));
+    for (const k of order(0)) pages[k] = await open(browser, 'http://127.0.0.1:' + server.address().port, kernels[k]);
     const load = [os.loadavg()[0]];
     const rows = viewer ? await locations(pages) : await frames(pages);
     load.push(os.loadavg()[0]);
     const sha256 = kernels.map(bytes => createHash('sha256').update(bytes).digest('hex'));
-    const info = { baseline, sha256, cpu: os.cpus()[0].model, load, chromium: browser.version(), w, h, rounds };
+    const info = { baseline, sha256, cpu: os.cpus()[0].model, load, chromium: browser.version(), w, h, rounds, ...(reverse && { reverse }) };
     console.log(JSON.stringify({ ...info, rows }).replaceAll('{"scene":', '\n{"scene":'));
   } finally {
     await browser.close();

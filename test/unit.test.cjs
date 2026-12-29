@@ -583,6 +583,28 @@ test('Burning Ship replays sensitive escapes across reanchors, limits and SIMD l
   }
 });
 
+test('Burning Ship colours include the corrected escape counts of adjacent pixels', () => {
+  const { kinds, direct } = require('./make-truth.cjs');
+  const view = codec.locationToView(codec.DEEP_LOCATIONS.find(l => l.id === 'burning-ship'));
+  const w = 320, h = 180, unit = view.span / h;
+  const frame = wasmEngine.renderField({ ...view, w, h });
+  const limit = wasmEngine.renderField._lastLimit;
+  const offset = p => BigInt(Math.round(p * unit * S448));
+  const count = (x, y) => {
+    const c = direct(kinds.indexOf(view.id), view.fx + offset(x-w/2), view.fy + offset(y-h/2));
+    return c > limit ? -1 : c;
+  };
+  // These centres already matched to 0.05, but the slope did not.
+  for (const [x, y] of [[211, 10], [245, 28], [235, 33]]) {
+    const c = count(x, y);
+    const slope = shadeRef.slopeOf(c, [count(x-1,y), count(x+1,y), count(x,y-1), count(x,y+1)]);
+    const rgb = Uint8ClampedArray.from(shadeRef.shade(c, slope, wasmEngine.fieldPalette(view.id), x, y, view.cx, view.cy));
+    const i = 4*(y*w+x);
+    assert.ok(rgb.every((v, j) => Math.abs(v - frame[i+j]) <= 2), `wrong colour at ${x},${y}`);
+  }
+  assert.ok(wasmEngine.renderField._w);
+});
+
 test('a partial Mandelbrot return respects the iteration limit and cached setup', () => {
   const view = codec.locationToView(codec.DEEP_LOCATIONS.find(l => l.name === 'Period-60 minibrot'));
   const job = { ...view, w: 175, h: 99, points: [[0, 0], [.35, -.3], [-.4, .1]] };
